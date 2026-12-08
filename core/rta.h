@@ -6,6 +6,7 @@
  * power spectrum, and each band the power of the bins inside it (bins on an edge shared). The screen
  * reads the latest set at any time (rta_view). Levels are dB from a full-scale sine (0 dBFS). */
 #pragma once
+#include <math.h>
 #include <stdbool.h>
 
 #define RTA_BANDS 31
@@ -31,4 +32,17 @@ bool rta_step(void);                    /* true: a new set was worked out (call 
 void rta_settings(int response, int weighting);
 void rta_hold_clear(void);
 void rta_view(rta_view_t *out);
+
+/* The spectrogram: with each set, a column of RTA_ROWS levels on a log scale of frequency, row 0 at
+ * 20 Hz and the top row at 20 kHz, weighted as the bands are but not smoothed. Where a row covers
+ * several bins it shows the loudest (a tone stays a sharp line); where a bin covers several rows they
+ * share it, read between bins. A level is (dB + 120) * 2, 0..255 (0.5 dB steps; a full-scale sine's
+ * peak reads 0 dB). The columns wait in a ring of RTA_COLS for the screen. */
+#define RTA_ROWS 400
+#define RTA_COLS 64
+#define RTA_ROW_HZ(r) (20.0f * powf(1000.0f, (float)(r) / (RTA_ROWS - 1)))
+/* The next column after *seen (the columns made so far), into col; false: none new. If the screen has
+ * fallen more than RTA_COLS behind, it skips to the oldest still kept. */
+bool rta_spec_next(unsigned *seen, unsigned char *col);
+unsigned rta_spec_count(void);          /* columns made so far */
 float rta_weight_db(float hz, int weighting);   /* (the A and C curves, IEC 61672) */

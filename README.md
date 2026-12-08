@@ -4,8 +4,14 @@ A real-time spectrum analyser on the ESP32-P4 7" board (Waveshare ESP32-P4-WIFI6
 USB microphone (USB Audio Class 1, such as the Marantz MPM-1000U) in its USB-A port.
 
 ## On the screen
+Two views, chosen at the top: **Bars** and **Spectrogram**.
 - **31 bars**, one each third of an octave from 20 Hz to 20 kHz (the ISO centres), on a dB scale, with
   a **peak mark** on each (held for 2 s, then falling 20 dB a second). A bar turns red above −3 dBFS.
+- **The spectrogram:** a scrolling waterfall, newest at the right, about 20 seconds across. Frequency
+  goes up the side on a log scale from 20 Hz to 20 kHz; colour is the level, black through purple and
+  orange to pale yellow over the Range chosen (the key is under the graph). Where several FFT bins
+  fall on one row it shows the loudest, so a tone stays a sharp line. Weighting, Freeze and Range
+  apply to it; Response and Peaks don't (it isn't smoothed).
 - **The total level** (all the bands together) at the top right.
 - **Response:** Fast (125 ms) or Slow (1 s), as on a sound level meter.
 - **Weighting:** Flat, A or C (IEC 61672).
@@ -48,8 +54,8 @@ Sines at band centres read 0 dB in their band; pink noise is flat (within 1.6 dB
 3 dB an octave; A and C weighting; Fast and Slow; the peak hold; 44.1 kHz; PCM formats.
 
 ## The plan
-1. **Bars** (this).
-2. **Line:** the FFT as a curve on a log scale, with a readout where you tap.
-3. **Spectrogram:** a scrolling colour waterfall.
+1. **Bars** (done).
+2. **Spectrogram** (this).
+3. **Line:** the FFT as a curve on a log scale, with a readout where you tap.
 4. **Pink noise out** through the board's speaker connector or a DAC, for checking a room.
 5. A microphone calibration file (if a measurement microphone such as the UMIK-1 is used).

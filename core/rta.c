@@ -33,6 +33,12 @@ static volatile bool s_clear;
 static float s_smooth[RTA_BANDS];        /* (power, smoothed) */
 static float s_pk[RTA_BANDS], s_pk_age[RTA_BANDS];
 static rta_view_t s_view;
+/* the spectrogram: each row's bins (k0..k1: the loudest; k1 < 0: read between k0 and k0 + 1 at fr) */
+static int s_rk0[RTA_ROWS], s_rk1[RTA_ROWS];
+static float s_rfr[RTA_ROWS], s_rwt[3][RTA_ROWS];
+static float s_peak_norm;                /* a bin's power to dB against a full-scale sine's peak bin */
+static unsigned char (*s_spec)[RTA_ROWS];
+static volatile unsigned s_spec_wr;
 static volatile unsigned s_vseq;         /* even: the view is whole; odd: being written */
 
 float rta_weight_db(float f, int w)
@@ -66,11 +72,33 @@ bool rta_init(int rate)
         /* Parseval: the mean square is 2 * sum |X|^2 / (N * sum w^2) over the half spectrum; a full-scale
          * sine's is 1/2, so dividing by that makes it 0 dB. */
         s_norm = (float)(2.0 / (RTA_N * sw2) / 0.5);
+        double cg = 0;                                   /* the window's sum: a sine's peak bin is (A/2 * sum)^2 */
+        for (int i = 0; i < RTA_N; i++) cg += s_win[i];
+        s_peak_norm = (float)(1.0 / ((0.5 * cg) * (0.5 * cg)));
+        s_spec = RTA_ALLOC(sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
+        if (!s_spec) return false;
+        memset(s_spec, 0, sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
     }
     memset(s_ring, 0, sizeof(float) * RING);
     s_wr = 0;
     s_done = 0;
     const double bin = (double)rate / RTA_N;
+    for (int r = 0; r < RTA_ROWS; r++) {                /* the spectrogram's rows */
+        const double fc = 20.0 * pow(1000.0, (double)r / (RTA_ROWS - 1)), half = pow(1000.0, 0.5 / (RTA_ROWS - 1));
+        const double lo = fc / half / bin, hi = fc * half / bin;
+        if (hi - lo >= 1.0) {                           /* several bins: the loudest */
+            s_rk0[r] = (int)floor(lo + 0.5);
+            s_rk1[r] = (int)floor(hi + 0.5);
+            if (s_rk1[r] > RTA_N / 2) s_rk1[r] = RTA_N / 2;
+        } else {                                        /* less than a bin: between the two nearest */
+            const double k = fc / bin;
+            s_rk0[r] = (int)floor(k);
+            s_rk1[r] = -1;
+            s_rfr[r] = (float)(k - floor(k));
+        }
+        if (fc * half > rate / 2.0) { s_rk0[r] = -1; s_rk1[r] = -1; }   /* (above the microphone's range) */
+        for (int w = 0; w < 3; w++) s_rwt[w][r] = powf(10, rta_weight_db((float)fc, w) / 10);
+    }
     for (int b = 0; b < RTA_BANDS; b++) {               /* each band's edges, in bins (a bin's span: k -/+ 1/2) */
         const double lo = RTA_FC[b] * pow(2, -1.0 / 6) / bin, hi = RTA_FC[b] * pow(2, 1.0 / 6) / bin;
         int kl = (int)floor(lo + 0.5), kh = (int)floor(hi + 0.5);
@@ -137,12 +165,36 @@ bool rta_step(void)
         v.peak[b] = s_pk[b];
     }
     v.total = db((float)total);
+    unsigned char *col = s_spec[s_spec_wr % RTA_COLS];  /* the spectrogram's column */
+    for (int r = 0; r < RTA_ROWS; r++) {
+        float p = 0;
+        if (s_rk0[r] < 0) p = 0;
+        else if (s_rk1[r] < 0) p = s_pow[s_rk0[r]] + (s_pow[s_rk0[r] + 1] - s_pow[s_rk0[r]]) * s_rfr[r];
+        else for (int k = s_rk0[r]; k <= s_rk1[r]; k++) if (s_pow[k] > p) p = s_pow[k];
+        const float d = db(p * s_peak_norm * s_rwt[s_weight][r]);
+        const float u = (d + 120) * 2;
+        col[r] = (unsigned char)(u < 0 ? 0 : u > 255 ? 255 : u + 0.5f);
+    }
+    __sync_synchronize();
+    s_spec_wr = s_spec_wr + 1;
     s_vseq++;                                            /* (odd: being written) */
     __sync_synchronize();
     v.seq = s_view.seq + 1;
     s_view = v;
     __sync_synchronize();
     s_vseq++;
+    return true;
+}
+
+unsigned rta_spec_count(void) { return s_spec_wr; }
+
+bool rta_spec_next(unsigned *seen, unsigned char *col)
+{
+    const unsigned w = s_spec_wr;
+    if (!s_spec || *seen == w) return false;
+    if (w - *seen > RTA_COLS - 2) *seen = w - (RTA_COLS - 2);   /* (far behind: from the oldest kept, with a margin) */
+    memcpy(col, s_spec[*seen % RTA_COLS], RTA_ROWS);
+    (*seen)++;
     return true;
 }
 
