@@ -39,8 +39,8 @@ static float s_rfr[RTA_ROWS], s_rwt[3][RTA_ROWS];
 static float s_peak_norm;                /* a bin's power to dB against a full-scale sine's peak bin */
 static unsigned char (*s_spec)[RTA_ROWS];
 /* the line: each point's bins (as the rows), its smoothed power, its peak, and the latest in dB for the screen */
-static int s_lk0[RTA_LINE_PTS], s_lk1[RTA_LINE_PTS];
-static float s_lfr[RTA_LINE_PTS], s_lwt[3][RTA_LINE_PTS];
+static int *s_lk0, *s_lk1;                      /* (all in PSRAM: 41 KB) */
+static float *s_lfr, *s_lwt[3];
 static float *s_lsm, *s_lpk, *s_lpk_age, *s_ldb, *s_lpk_db;
 static volatile unsigned s_lseq;
 static volatile unsigned s_spec_wr;
@@ -81,8 +81,12 @@ bool rta_init(int rate)
         for (int i = 0; i < RTA_N; i++) cg += s_win[i];
         s_peak_norm = (float)(1.0 / ((0.5 * cg) * (0.5 * cg)));
         s_spec = RTA_ALLOC(sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
-        s_lsm = RTA_ALLOC(sizeof(float) * RTA_LINE_PTS * 5);
-        if (!s_spec || !s_lsm) return false;
+        s_lsm = RTA_ALLOC(sizeof(float) * RTA_LINE_PTS * 9);
+        s_lk0 = RTA_ALLOC(sizeof(int) * RTA_LINE_PTS * 2);
+        if (!s_spec || !s_lsm || !s_lk0) return false;
+        s_lk1 = s_lk0 + RTA_LINE_PTS;
+        s_lfr = s_lsm + RTA_LINE_PTS * 5;
+        for (int w = 0; w < 3; w++) s_lwt[w] = s_lfr + RTA_LINE_PTS * (1 + w);
         s_lpk = s_lsm + RTA_LINE_PTS; s_lpk_age = s_lpk + RTA_LINE_PTS; s_ldb = s_lpk_age + RTA_LINE_PTS; s_lpk_db = s_ldb + RTA_LINE_PTS;
         memset(s_spec, 0, sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
     }
