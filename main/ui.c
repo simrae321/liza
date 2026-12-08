@@ -8,6 +8,10 @@
  *        20 31.5   63  125  250  500   1k   2k   4k   8k  16k
  *   Response [Fast][Slow]  Weighting [Flat][A][C]  [Peaks][Clear]  [Freeze]  Range [60][90][120]
  *
+ * The graph is one picture (a canvas in PSRAM), drawn again for each new set of levels: the screen's
+ * driver then has one changed area a frame. (With 62 objects moving, one area each, it crashed: the
+ * driver's partial-update tracker overran its stack.)
+ *
  * Levels are dB from a full-scale sine (dBFS), not sound pressure: the microphone isn't calibrated.
  * The settings are kept in NVS ("liza"). */
 #include "ui.h"
@@ -20,6 +24,11 @@
 
 #ifdef ESP_PLATFORM
 #include "nvs.h"
+#include "esp_heap_caps.h"
+#define BIG_ALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM)
+#else
+#include <stdlib.h>
+#define BIG_ALLOC(n) malloc(n)
 #endif
 
 #define GX 64                           /* the graph */
@@ -28,7 +37,8 @@
 #define GH 400
 #define C_HOT 0xFF6B6B                  /* a band near full scale */
 
-static lv_obj_t *s_mic, *s_total, *s_bar[RTA_BANDS], *s_pk[RTA_BANDS], *s_grid[13], *s_db[13];
+static lv_obj_t *s_mic, *s_total, *s_graph, *s_db[13];
+static uint16_t *s_px;                  /* the graph's pixels */
 static lv_obj_t *s_resp[2], *s_wt[3], *s_peaks, *s_freeze, *s_range[3];
 static int s_resp_v = RTA_FAST, s_wt_v = RTA_FLAT, s_range_v = 1;   /* range: 60, 90, 120 dB */
 static bool s_peaks_on = true, s_frozen;
@@ -57,12 +67,48 @@ static int kept(const char *key, int dflt)
     return (int)v;
 }
 
-static int y_of(float db)               /* a level's height on the graph (0 dB at the top) */
+static int y_of(float db)               /* a level's place on the graph, from its top (0 dB at the top) */
 {
     const float r = (float)RANGES[s_range_v];
     float f = -db / r;
     f = f < 0 ? 0 : f > 1 ? 1 : f;
-    return GY + (int)(f * GH);
+    return (int)(f * (GH - 1));
+}
+
+static inline uint16_t px(uint32_t rgb) { return lv_color_to_u16(lv_color_hex(rgb)); }
+static void rect(int x0, int y0, int x1, int y1, uint16_t c)   /* [x0, x1) x [y0, y1) on the graph */
+{
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > GW) x1 = GW;
+    if (y1 > GH) y1 = GH;
+    for (int y = y0; y < y1; y++) {
+        uint16_t *p = s_px + y * GW;
+        for (int x = x0; x < x1; x++) p[x] = c;
+    }
+}
+
+/* the graph: the background, the dB lines, a bar and a peak mark for each band */
+static void draw_graph(const float *level, const float *peak)
+{
+    if (!s_px) return;
+    const int r = RANGES[s_range_v], step = r > 90 ? 20 : 10;
+    const uint16_t bg = px(C_PANEL), line = px(C_LINE), bar = px(C_ACCENT), hot = px(C_HOT), pk = px(C_TEXT);
+    rect(0, 0, GW, GH, bg);
+    for (int db = 0; db >= -r; db -= step) { const int y = y_of((float)db); rect(0, y, GW, y + 1, line); }
+    const float slot = (float)GW / RTA_BANDS;
+    for (int i = 0; i < RTA_BANDS; i++) {
+        const int x = (int)(i * slot) + 3, w = (int)slot - 6;
+        if (level) {
+            const int y = y_of(level[i]);
+            if (level[i] > -(float)r) rect(x, y, x + w, GH, level[i] > -3 ? hot : bar);
+        }
+        if (peak && s_peaks_on && peak[i] > -(float)r) {
+            const int y = y_of(peak[i]);
+            rect(x, y - 1, x + w, y + 2, pk);
+        }
+    }
+    lv_obj_invalidate(s_graph);
 }
 
 static void lit(lv_obj_t *b, bool on)
@@ -76,11 +122,9 @@ static void draw_scale(void)            /* the dB lines and their labels for the
     const int r = RANGES[s_range_v], step = r > 90 ? 20 : 10;
     for (int i = 0; i < 13; i++) {
         const int db = -i * step;
-        if (db < -r) { lv_obj_add_flag(s_grid[i], LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_db[i], LV_OBJ_FLAG_HIDDEN); continue; }
-        const int y = y_of((float)db);
-        lv_obj_set_y(s_grid[i], y);
-        lv_obj_remove_flag(s_grid[i], LV_OBJ_FLAG_HIDDEN);
-        char b[8];
+        if (db < -r) { lv_obj_add_flag(s_db[i], LV_OBJ_FLAG_HIDDEN); continue; }
+        const int y = GY + y_of((float)db);
+        char b[16];
         snprintf(b, sizeof(b), "%d", db);
         lv_label_set_text(s_db[i], b);
         lv_obj_set_y(s_db[i], y - 8);
@@ -122,17 +166,7 @@ static void tick_cb(lv_timer_t *t)
     const bool live = mi.connected && g_rta_rate == mi.rate;
     if (live && v.seq == s_seen) return;
     s_seen = v.seq;
-    for (int i = 0; i < RTA_BANDS; i++) {
-        const float l = live ? v.level[i] : RTA_FLOOR, p = live ? v.peak[i] : RTA_FLOOR;
-        const int y = y_of(l), bottom = GY + GH;
-        lv_obj_set_y(s_bar[i], y);
-        lv_obj_set_height(s_bar[i], bottom - y);
-        lv_obj_set_style_bg_color(s_bar[i], lv_color_hex(l > -3 ? C_HOT : C_ACCENT), 0);
-        if (s_peaks_on && p > -(float)RANGES[s_range_v]) {
-            lv_obj_set_y(s_pk[i], y_of(p) - 3);
-            lv_obj_remove_flag(s_pk[i], LV_OBJ_FLAG_HIDDEN);
-        } else lv_obj_add_flag(s_pk[i], LV_OBJ_FLAG_HIDDEN);
-    }
+    draw_graph(live ? v.level : NULL, live ? v.peak : NULL);
     static const char *const wn[3] = { "", "  (A)", "  (C)" };
     if (live) snprintf(b, sizeof(b), "%.1f dBFS%s", (double)v.total, wn[s_wt_v]);
     else snprintf(b, sizeof(b), "-- dBFS");
@@ -158,22 +192,19 @@ void ui_start(void)
     lv_obj_set_width(s_total, 1008 - 760);
     lv_obj_set_style_text_align(s_total, LV_TEXT_ALIGN_RIGHT, 0);
 
-    lv_obj_t *g = kit_box(scr, GX, GY, GW, GH, C_PANEL);   /* the graph */
-    lv_obj_remove_flag(g, LV_OBJ_FLAG_CLICKABLE);
+    s_px = BIG_ALLOC(sizeof(uint16_t) * GW * GH);       /* the graph (737 KB) */
+    s_graph = lv_canvas_create(scr);
+    lv_obj_set_pos(s_graph, GX, GY);
+    if (s_px) lv_canvas_set_buffer(s_graph, s_px, GW, GH, LV_COLOR_FORMAT_RGB565);
     for (int i = 0; i < 13; i++) {
-        s_grid[i] = kit_box(scr, GX, GY, GW, 1, C_LINE);
         s_db[i] = kit_text(scr, 12, GY, &lv_font_montserrat_12, C_DIM, "");
         lv_obj_set_width(s_db[i], GX - 20);
         lv_obj_set_style_text_align(s_db[i], LV_TEXT_ALIGN_RIGHT, 0);
     }
     const float slot = (float)GW / RTA_BANDS;
     for (int i = 0; i < RTA_BANDS; i++) {
-        const int x = GX + (int)(i * slot) + 3, w = (int)slot - 6;
-        s_bar[i] = kit_box(scr, x, GY + GH, w, 0, C_ACCENT);
-        s_pk[i] = kit_box(scr, x, GY, w, 3, C_TEXT);
-        lv_obj_add_flag(s_pk[i], LV_OBJ_FLAG_HIDDEN);
         if (i == 0 || (i - 2) % 3 == 0) {                /* 20, 31.5, 63, 125 ... 16k */
-            char b[8];
+            char b[16];
             const float f = RTA_FC[i];
             if (f >= 1000) snprintf(b, sizeof(b), "%gk", (double)f / 1000);
             else snprintf(b, sizeof(b), "%g", (double)f);
@@ -196,10 +227,11 @@ void ui_start(void)
     s_freeze = kit_button(scr, 740, y, 90, h, "Freeze", freeze_cb, NULL);
     kit_text(scr, 842, y - 2, &lv_font_montserrat_12, C_DIM, "Range (dB)");
     for (int i = 0; i < 3; i++) {
-        char b[8];
+        char b[16];
         snprintf(b, sizeof(b), "%d", RANGES[i]);
         s_range[i] = kit_button(scr, 842 + i * 56, y + 14, 52, h - 14, b, range_cb, (void *)(intptr_t)i);
     }
     show_settings();
+    draw_graph(NULL, NULL);
     lv_timer_create(tick_cb, 30, NULL);
 }
