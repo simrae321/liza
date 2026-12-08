@@ -1,12 +1,17 @@
-/* Liza's screen: the bars, or the spectrogram.
+/* Liza's screen: the bars, the line, or the spectrogram.
  *
- *   LIZA   Microphone: USB MICROPHONE, 48 kHz 16-bit   [Bars][Spectrogram]   -32.4 dBFS  (A)
+ *   LIZA   Mic: USB MICROPHONE, 48 kHz 16-bit   [Bars][Line][Spectrogram]   -32.4 dBFS  (A)
  *    0 |  .  .                                                                      |
  *  -10 |  |  |  .  :                        ___                                     |
  *      |  31 bars, one a third of an octave, 20 Hz to 20 kHz, with a peak mark each  |
  *  -90 |__|__|__|__|___________________________________________________________________|
  *        20 31.5   63  125  250  500   1k   2k   4k   8k  16k
  *   Response [Fast][Slow]  Weighting [Flat][A][C]  [Peaks][Clear]  [Freeze]  Range [60][90][120]
+ *
+ * The line: the FFT's detail, a point a pixel across (RTA_LINE_PTS), 20 Hz to 20 kHz on a log scale,
+ * shaded underneath, with its peak hold as a thin white line. Tap the graph for a marker and a readout
+ * (frequency, level, the nearest note); drag it along; tap the marker again to take it away. On a tap
+ * (not a drag) it moves to the loudest point within 8 pixels, so a tone is read at its top.
  *
  * The spectrogram: a column a set (23 a second at 48 kHz), 2 pixels wide, scrolling left: about 20 s
  * across. Frequency up the side on a log scale, 20 Hz to 20 kHz (a row each of the analyser's
@@ -26,6 +31,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 
 #ifdef ESP_PLATFORM
 #include "nvs.h"
@@ -45,8 +51,13 @@
 static lv_obj_t *s_mic, *s_total, *s_graph, *s_db[13];
 static uint16_t *s_px;                  /* the graph's pixels */
 static lv_obj_t *s_resp[2], *s_wt[3], *s_peaks, *s_clear, *s_freeze, *s_range[3];
-static lv_obj_t *s_tab[2], *s_band_lbl[12], *s_hz, *s_time[3], *s_key[12], *s_key_lo, *s_key_hi;
-static int s_view;                      /* 0 the bars, 1 the spectrogram */
+static lv_obj_t *s_tab[3], *s_line_lbl[10], *s_read, *s_hint, *s_band_lbl[12], *s_hz, *s_time[3], *s_key[12], *s_key_lo, *s_key_hi;
+static int s_view;                      /* 0 the bars, 1 the spectrogram, 2 the line (as kept in NVS) */
+static float *s_ll, *s_lp;              /* the line's latest levels and peaks (RTA_LINE_PTS each, PSRAM) */
+static bool s_have_line;                /* (s_ll holds a set) */
+static int s_mark = -1;                 /* the marker's x on the graph, or -1 */
+static bool s_drag;
+_Static_assert(RTA_LINE_PTS == GW, "a line point a pixel");
 static unsigned s_spec_seen;            /* the spectrogram's columns drawn so far */
 static uint16_t s_pal[256];             /* a column's level (0..255) to its colour, for the range shown */
 _Static_assert(RTA_ROWS == GH, "a spectrogram row a pixel");
@@ -121,6 +132,120 @@ static void draw_graph(const float *level, const float *peak)
     lv_obj_invalidate(s_graph);
 }
 
+static int line_x(float hz) { return (int)lroundf((GW - 1) * log10f(hz / 20.0f) / 3.0f); }
+
+static void note_of(float hz, char *b, size_t n)    /* the nearest note (A4 = 440 Hz, C4 middle C) */
+{
+    static const char *const nm[12] = { "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B" };
+    const float m = 69 + 12 * log2f(hz / 440.0f);
+    const int k = (int)lroundf(m);
+    snprintf(b, n, "%s%d %+d cents", nm[k % 12], k / 12 - 1, (int)lroundf((m - (float)k) * 100));
+}
+
+static void show_readout(void)
+{
+    if (s_view != 2 || s_mark < 0) {
+        lv_obj_add_flag(s_read, LV_OBJ_FLAG_HIDDEN);
+        if (s_view == 2) lv_obj_remove_flag(s_hint, LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
+    const float hz = RTA_LINE_HZ(s_mark);
+    char f[24], lv[24], nt[32], b[96];
+    if (hz >= 999.5f) snprintf(f, sizeof(f), "%.2f kHz", (double)hz / 1000);
+    else if (hz >= 99.95f) snprintf(f, sizeof(f), "%.0f Hz", (double)hz);
+    else snprintf(f, sizeof(f), "%.1f Hz", (double)hz);
+    if (s_have_line && s_ll[s_mark] > -(float)RANGES[s_range_v]) snprintf(lv, sizeof(lv), "%.1f dB", (double)s_ll[s_mark]);
+    else snprintf(lv, sizeof(lv), "-- dB");
+    note_of(hz, nt, sizeof(nt));
+    snprintf(b, sizeof(b), "%s   %s   %s", f, lv, nt);
+    if (strcmp(b, lv_label_get_text(s_read))) lv_label_set_text(s_read, b);
+    lv_obj_remove_flag(s_read, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_update_layout(s_read);
+    const int w = lv_obj_get_width(s_read);
+    lv_obj_set_x(s_read, s_mark > GW / 2 ? GX + 10 : GX + GW - 10 - w);   /* (away from the marker) */
+}
+
+/* the line: the background with its grid, the shading under the curve, the peak line, the curve, the marker */
+static void draw_line(void)
+{
+    if (!s_px) return;
+    static int16_t yl[GW], yp[GW];
+    static uint8_t vl[GW];                      /* the frequency lines: 1 at 2 and 5, 2 at each decade */
+    static int vl_done;
+    if (!vl_done) {
+        vl_done = 1;
+        for (float d = 10; d <= 10000; d *= 10) {
+            const float m[3] = { 2, 5, 10 };
+            for (int i = 0; i < 3; i++) { const int x = line_x(d * m[i]); if (x > 0 && x < GW) vl[x] = i == 2 ? 2 : 1; }
+        }
+    }
+    const int r = RANGES[s_range_v], step = r > 90 ? 20 : 10;
+    const lv_color_t acc = lv_color_hex(C_ACCENT), pan = lv_color_hex(C_PANEL), ln = lv_color_hex(C_LINE);
+    const uint16_t bg = px(C_PANEL), line = px(C_LINE), dec = lv_color_to_u16(lv_color_mix(lv_color_hex(C_DIM), ln, 90));
+    const uint16_t fill = lv_color_to_u16(lv_color_mix(acc, pan, 70)), fill_ln = lv_color_to_u16(lv_color_mix(acc, ln, 100));
+    const uint16_t curve = px(C_ACCENT), hot = px(C_HOT), pk = px(C_TEXT);
+    const bool on = s_have_line;
+    for (int x = 0; x < GW; x++) {
+        yl[x] = on && s_ll[x] > -(float)r ? (int16_t)y_of(s_ll[x]) : GH;
+        yp[x] = on && s_peaks_on && s_lp[x] > -(float)r ? (int16_t)y_of(s_lp[x]) : -1;
+    }
+    static uint8_t hl[GH];
+    memset(hl, 0, sizeof(hl));
+    for (int db = 0; db >= -r; db -= step) hl[y_of((float)db)] = 1;
+    for (int y = 0; y < GH; y++) {
+        uint16_t *p = s_px + y * GW;
+        const uint16_t rc = hl[y] ? line : bg, fc = hl[y] ? fill_ln : fill;
+        for (int x = 0; x < GW; x++) p[x] = y >= yl[x] ? fc : vl[x] == 2 ? dec : vl[x] ? line : rc;
+    }
+    for (int x = 0; x < GW; x++) {              /* the peak line: 1 pixel, joined up */
+        if (yp[x] < 0) continue;
+        int a = yp[x], b = a;
+        if (x > 0 && yp[x - 1] >= 0) { if (yp[x - 1] < a) a = yp[x - 1] + 1; else if (yp[x - 1] > b) b = yp[x - 1] - 1; }
+        rect(x, a, x + 1, b + 1, pk);
+    }
+    for (int x = 0; x < GW; x++) {              /* the curve: 2 pixels, joined up */
+        if (yl[x] >= GH && (x == 0 || yl[x - 1] >= GH)) continue;
+        const int y0 = yl[x] >= GH ? GH - 1 : yl[x], yq = x == 0 ? y0 : yl[x - 1] >= GH ? GH - 1 : yl[x - 1];
+        const int a = y0 < yq ? y0 : yq, b = y0 < yq ? yq : y0;
+        rect(x, a, x + 1, b + 2, on && s_ll[x] > -3 ? hot : curve);
+    }
+    if (s_mark >= 0) {                          /* the marker: a dotted line, a square on the curve */
+        for (int y = 0; y < GH; y += 6) rect(s_mark, y, s_mark + 1, y + 3, pk);
+        if (yl[s_mark] < GH) rect(s_mark - 3, yl[s_mark] - 3, s_mark + 4, yl[s_mark] + 4, pk);
+    }
+    lv_obj_invalidate(s_graph);
+    show_readout();
+}
+
+static void graph_cb(lv_event_t *e)             /* a tap or a drag on the line */
+{
+    if (s_view != 2) return;
+    const lv_event_code_t c = lv_event_get_code(e);
+    lv_point_t p;
+    lv_indev_get_point(lv_indev_active(), &p);
+    lv_area_t a;
+    lv_obj_get_coords(s_graph, &a);
+    int x = p.x - a.x1;
+    x = x < 0 ? 0 : x >= GW ? GW - 1 : x;
+    if (c == LV_EVENT_PRESSED) {
+        if (s_mark >= 0 && abs(x - s_mark) <= 12) { s_mark = -1; s_drag = false; }
+        else { s_mark = x; s_drag = true; }
+    } else if (c == LV_EVENT_PRESSING) {
+        if (!s_drag || x == s_mark) return;
+        s_mark = x;
+    } else if (c == LV_EVENT_RELEASED) {
+        if (!s_drag) return;
+        s_drag = false;
+        if (s_have_line) {                      /* to the top of a tone near it */
+            int best = s_mark;
+            for (int i = s_mark - 8; i <= s_mark + 8; i++) if (i >= 0 && i < GW && s_ll[i] > s_ll[best]) best = i;
+            if (s_ll[best] > s_ll[s_mark] + 3) s_mark = best;
+        }
+    } else return;
+    draw_line();
+}
+
 static void lit(lv_obj_t *b, bool on)
 {
     lv_obj_set_style_bg_color(b, lv_color_hex(on ? C_ACCENT : C_KEY), 0);
@@ -156,9 +281,10 @@ static int row_y(float hz)              /* a frequency's place on the spectrogra
 
 static void draw_scale(void)            /* the labels round the graph: dB and bands, or frequency and time */
 {
-    const bool sp = s_view == 1;
-    for (int i = 0; i < 12; i++) if (s_band_lbl[i]) { if (sp) lv_obj_add_flag(s_band_lbl[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_band_lbl[i], LV_OBJ_FLAG_HIDDEN); }
-    if (sp) lv_obj_add_flag(s_hz, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_hz, LV_OBJ_FLAG_HIDDEN);
+    const bool sp = s_view == 1, ln = s_view == 2;
+    for (int i = 0; i < 10; i++) { if (ln) lv_obj_remove_flag(s_line_lbl[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_line_lbl[i], LV_OBJ_FLAG_HIDDEN); }
+    for (int i = 0; i < 12; i++) if (s_band_lbl[i]) { if (sp || ln) lv_obj_add_flag(s_band_lbl[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_band_lbl[i], LV_OBJ_FLAG_HIDDEN); }
+    if (sp || ln) lv_obj_add_flag(s_hz, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_hz, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < 3; i++) { if (sp) lv_obj_remove_flag(s_time[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_time[i], LV_OBJ_FLAG_HIDDEN); }
     for (int k = 0; k < 12; k++) { if (sp) lv_obj_remove_flag(s_key[k], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_key[k], LV_OBJ_FLAG_HIDDEN); }
     if (sp) { lv_obj_remove_flag(s_key_lo, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_key_hi, LV_OBJ_FLAG_HIDDEN); }
@@ -190,7 +316,7 @@ static void draw_scale(void)            /* the labels round the graph: dB and ba
 
 static void show_settings(void)
 {
-    for (int i = 0; i < 2; i++) lit(s_tab[i], i == s_view);
+    for (int i = 0; i < 3; i++) lit(s_tab[i], (int)(intptr_t)lv_obj_get_user_data(s_tab[i]) == s_view);
     const lv_opa_t bars_only = s_view == 1 ? LV_OPA_40 : LV_OPA_COVER;   /* (no meaning on the spectrogram) */
     lv_obj_set_style_opa(s_resp[0], bars_only, 0);
     lv_obj_set_style_opa(s_resp[1], bars_only, 0);
@@ -205,6 +331,8 @@ static void show_settings(void)
     rta_settings(s_resp_v, s_wt_v);
     draw_scale();
     s_seen = 0;                         /* (drawn again at the next set) */
+    if (s_view == 2) draw_line();       /* (now, in case it's frozen) */
+    show_readout();
 }
 
 static void resp_cb(lv_event_t *e) { s_resp_v = (int)(intptr_t)lv_event_get_user_data(e); keep("resp", s_resp_v); show_settings(); }
@@ -260,8 +388,8 @@ static void tick_cb(lv_timer_t *t)
     mic_info_t mi;
     mic_info(&mi);
     char b[96];
-    if (mi.connected) snprintf(b, sizeof(b), "Microphone: %s, %d kHz %d-bit", mi.name[0] ? mi.name : "USB", mi.rate / 1000, mi.bits);
-    else snprintf(b, sizeof(b), "No microphone (plug one into the USB-A port)");
+    if (mi.connected) snprintf(b, sizeof(b), "Mic: %s, %d kHz %d-bit", mi.name[0] ? mi.name : "USB", mi.rate / 1000, mi.bits);
+    else snprintf(b, sizeof(b), "No microphone: plug one into USB-A");
     if (strcmp(b, lv_label_get_text(s_mic))) lv_label_set_text(s_mic, b);
     if (s_frozen) return;
     rta_view_t v;
@@ -270,6 +398,7 @@ static void tick_cb(lv_timer_t *t)
     if (live && v.seq == s_seen) return;
     s_seen = v.seq;
     if (s_view == 1) { if (live) draw_spec(); }
+    else if (s_view == 2) { s_have_line = live && s_ll; if (s_have_line) rta_line(s_ll, s_lp); draw_line(); }
     else draw_graph(live ? v.level : NULL, live ? v.peak : NULL);
     static const char *const wn[3] = { "", "  (A)", "  (C)" };
     if (live) snprintf(b, sizeof(b), "%.1f dBFS%s", (double)v.total, wn[s_wt_v]);
@@ -283,7 +412,8 @@ void ui_start(void)
     s_wt_v = kept("weight", RTA_FLAT);
     s_range_v = kept("range", 1);
     s_peaks_on = kept("peaks", 1) != 0;
-    s_view = kept("view", 0) == 1;
+    s_view = kept("view", 0);
+    if (s_view < 0 || s_view > 2) s_view = 0;
     if (s_resp_v < 0 || s_resp_v > 1) s_resp_v = RTA_FAST;
     if (s_wt_v < 0 || s_wt_v > 2) s_wt_v = RTA_FLAT;
     if (s_range_v < 0 || s_range_v > 2) s_range_v = 1;
@@ -293,18 +423,27 @@ void ui_start(void)
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
     kit_text(scr, 16, 16, &lv_font_montserrat_28, C_ACCENT, "LIZA");
     s_mic = kit_text(scr, 120, 26, &lv_font_montserrat_16, C_DIM, "");
-    lv_obj_set_width(s_mic, 506 - 120 - 10);
+    lv_obj_set_width(s_mic, 470 - 120 - 10);
     lv_label_set_long_mode(s_mic, LV_LABEL_LONG_DOT);
-    s_total = kit_text(scr, 760, 18, &lv_font_montserrat_28, C_TEXT, "");
-    lv_obj_set_width(s_total, 1008 - 760);
+    lv_obj_set_height(s_mic, 20);                       /* (one line) */
+    s_total = kit_text(scr, 776, 18, &lv_font_montserrat_28, C_TEXT, "");
+    lv_obj_set_width(s_total, 1008 - 776);
     lv_obj_set_style_text_align(s_total, LV_TEXT_ALIGN_RIGHT, 0);
-    s_tab[0] = kit_button(scr, 506, 14, 96, 46, "Bars", view_cb, (void *)(intptr_t)0);
-    s_tab[1] = kit_button(scr, 606, 14, 140, 46, "Spectrogram", view_cb, (void *)(intptr_t)1);
+    s_tab[0] = kit_button(scr, 470, 14, 80, 46, "Bars", view_cb, (void *)(intptr_t)0);
+    s_tab[1] = kit_button(scr, 554, 14, 80, 46, "Line", view_cb, (void *)(intptr_t)2);
+    s_tab[2] = kit_button(scr, 638, 14, 130, 46, "Spectrogram", view_cb, (void *)(intptr_t)1);
+    lv_obj_set_user_data(s_tab[0], (void *)(intptr_t)0);
+    lv_obj_set_user_data(s_tab[1], (void *)(intptr_t)2);
+    lv_obj_set_user_data(s_tab[2], (void *)(intptr_t)1);
+    s_ll = BIG_ALLOC(sizeof(float) * RTA_LINE_PTS * 2);  /* the line's levels and peaks (7.5 KB) */
+    s_lp = s_ll ? s_ll + RTA_LINE_PTS : NULL;
 
     s_px = BIG_ALLOC(sizeof(uint16_t) * GW * GH);       /* the graph (737 KB) */
     s_graph = lv_canvas_create(scr);
     lv_obj_set_pos(s_graph, GX, GY);
     if (s_px) lv_canvas_set_buffer(s_graph, s_px, GW, GH, LV_COLOR_FORMAT_RGB565);
+    lv_obj_add_flag(s_graph, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_graph, graph_cb, LV_EVENT_ALL, NULL);
     for (int i = 0; i < 13; i++) {
         s_db[i] = kit_text(scr, 12, GY, &lv_font_montserrat_12, C_DIM, "");
         lv_obj_set_width(s_db[i], GX - 20);
@@ -325,6 +464,32 @@ void ui_start(void)
         }
     }
     s_hz = kit_text(scr, GX + GW - 30, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "Hz");
+    {                                                   /* the line's frequencies along the bottom */
+        static const float fl[10] = { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
+        for (int i = 0; i < 10; i++) {
+            char b[16];
+            if (fl[i] >= 1000) snprintf(b, sizeof(b), "%gk", (double)fl[i] / 1000); else snprintf(b, sizeof(b), "%g", (double)fl[i]);
+            lv_obj_t *l = kit_text(scr, GX + line_x(fl[i]) - 30, GY + GH + 6, &lv_font_montserrat_12, C_DIM, b);
+            lv_obj_set_width(l, 60);
+            lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+            s_line_lbl[i] = l;
+        }
+        lv_obj_set_x(s_line_lbl[0], GX - 2);           /* (the ends kept inside the graph's width) */
+        lv_obj_set_style_text_align(s_line_lbl[0], LV_TEXT_ALIGN_LEFT, 0);
+        lv_obj_set_x(s_line_lbl[9], GX + GW - 60);
+        lv_obj_set_style_text_align(s_line_lbl[9], LV_TEXT_ALIGN_RIGHT, 0);
+        s_read = kit_text(scr, GX + 10, GY + 10, &lv_font_montserrat_22, C_TEXT, "");
+        lv_obj_set_style_bg_color(s_read, lv_color_hex(C_BG), 0);
+        lv_obj_set_style_bg_opa(s_read, LV_OPA_80, 0);
+        lv_obj_set_style_pad_hor(s_read, 10, 0);
+        lv_obj_set_style_pad_ver(s_read, 6, 0);
+        lv_obj_set_style_radius(s_read, 6, 0);
+        lv_obj_remove_flag(s_read, LV_OBJ_FLAG_CLICKABLE);
+        s_hint = kit_text(scr, GX + GW - 210, GY + 8, &lv_font_montserrat_12, C_DIM, "Tap the graph for a readout");
+        lv_obj_set_width(s_hint, 200);
+        lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_remove_flag(s_hint, LV_OBJ_FLAG_CLICKABLE);
+    }
     {                                                   /* the spectrogram's time along the bottom, and its colour key */
         const float span = (GW / 2) * (float)RTA_HOP / 48000.0f;   /* (seconds across, at 48 kHz) */
         char b[16];
@@ -355,6 +520,6 @@ void ui_start(void)
         s_range[i] = kit_button(scr, 842 + i * 56, y + 14, 52, h - 14, b, range_cb, (void *)(intptr_t)i);
     }
     show_settings();
-    if (s_view == 1) clear_spec(); else draw_graph(NULL, NULL);
+    if (s_view == 1) clear_spec(); else if (s_view != 2) draw_graph(NULL, NULL);
     lv_timer_create(tick_cb, 30, NULL);
 }

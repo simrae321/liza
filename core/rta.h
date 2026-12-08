@@ -45,4 +45,11 @@ void rta_view(rta_view_t *out);
  * fallen more than RTA_COLS behind, it skips to the oldest still kept. */
 bool rta_spec_next(unsigned *seen, unsigned char *col);
 unsigned rta_spec_count(void);          /* columns made so far */
+
+/* The line: the spectrum at RTA_LINE_PTS points on a log scale of frequency (20 Hz to 20 kHz), each
+ * the loudest bin near it (read between bins below one a point), in dB against a full-scale sine's peak
+ * (as the spectrogram), weighted, with the response's smoothing and a peak hold, as the bars. */
+#define RTA_LINE_PTS 944
+#define RTA_LINE_HZ(i) (20.0f * powf(1000.0f, (float)(i) / (RTA_LINE_PTS - 1)))
+void rta_line(float *level, float *peak);   /* the latest (RTA_LINE_PTS each) */
 float rta_weight_db(float hz, int weighting);   /* (the A and C curves, IEC 61672) */

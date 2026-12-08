@@ -159,6 +159,20 @@ int main(void)
         CHECK(fabsf(b100 + 20) < 1.0f);
         CHECK(!rta_spec_next(&seen, col));
     }
+    /* the line: a 1 kHz sine at -6 dB peaks at its point at -6 dB (within the Hann window's scalloping, up to 1.4 dB off a bin centre); an octave away far below; Slow is slower */
+    rta_init(48000);
+    rta_settings(RTA_FAST, RTA_FLAT);
+    feed(0, 1000, 0.5, 1.5);
+    {
+        static float lv[RTA_LINE_PTS], pk[RTA_LINE_PTS];
+        rta_line(lv, pk);
+        int best = 0;
+        for (int i = 1; i < RTA_LINE_PTS; i++) if (lv[i] > lv[best]) best = i;
+        const int i500 = (int)lroundf((RTA_LINE_PTS - 1) * log10f(500 / 20.0f) / 3);
+        printf("line: loudest point %d (%.0f Hz) at %+.2f dB (want -6); 500 Hz %+.1f dB; its peak %+.2f\n",
+               best, RTA_LINE_HZ(best), lv[best], lv[i500], pk[best]);
+        CHECK(fabsf(RTA_LINE_HZ(best) - 1000) < 8 && fabsf(lv[best] + 6) < 1.5f && lv[i500] < -60 && fabsf(pk[best] - lv[best]) < 0.3f);
+    }
     /* PCM: 16-bit mono, 24-bit stereo, 24-in-32 */
     {
         const uint8_t a[4] = { 0x00, 0x40, 0x00, 0xC0 };                     /* +0.5, -0.5 */

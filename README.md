@@ -4,9 +4,17 @@ A real-time spectrum analyser on the ESP32-P4 7" board (Waveshare ESP32-P4-WIFI6
 USB microphone (USB Audio Class 1, such as the Marantz MPM-1000U) in its USB-A port.
 
 ## On the screen
-Two views, chosen at the top: **Bars** and **Spectrogram**.
+Three views, chosen at the top: **Bars**, **Line** and **Spectrogram**.
 - **31 bars**, one each third of an octave from 20 Hz to 20 kHz (the ISO centres), on a dB scale, with
   a **peak mark** on each (held for 2 s, then falling 20 dB a second). A bar turns red above −3 dBFS.
+- **The line:** the FFT's full detail as a curve, one point per pixel from 20 Hz to 20 kHz on a log
+  scale, shaded underneath, with its peak hold as a thin white line. Each point is the loudest FFT bin
+  near it, so a pure tone reads its true level (−6 dB for a half-scale sine, within about 1.4 dB
+  between bins); noise reads lower than on the bars, as each point holds less of it.
+  **Tap the graph** for a marker and a readout: the frequency, the level, and the nearest note (for
+  example "1.00 kHz −12.7 dB B5 +21 cents"). Drag it along; a tap snaps to the top of a tone within
+  8 pixels; tap the marker again to remove it. The points are 0.7% apart (12 cents), so a note is
+  read to within about 6 cents. Response, Weighting, Peaks, Clear, Freeze and Range all apply.
 - **The spectrogram:** a scrolling waterfall, newest at the right, about 20 seconds across. Frequency
   goes up the side on a log scale from 20 Hz to 20 kHz; colour is the level, black through purple and
   orange to pale yellow over the Range chosen (the key is under the graph). Where several FFT bins
@@ -32,7 +40,7 @@ so it has that core to itself); it reports its share of the core in the log once
 
 ## The parts
 - `core/fft.c`: a real FFT in single precision (n real samples as n/2 complex ones).
-- `core/rta.c`: the bands, weighting, smoothing and peak hold, fed by the microphone and read by the
+- `core/rta.c`: the bands, the line, the spectrogram's columns, weighting, smoothing and peak hold, fed by the microphone and read by the
   screen without locks.
 - `core/pcm.c`: a microphone's PCM (16, 24 or 32-bit, any channels) to mono float.
 - `main/`: the firmware. From Humble (and Sienna 16 before it): `board.c`, `usb_core.c`, `mic.c`
@@ -51,11 +59,12 @@ ESP-IDF 5.5.5:
     cc -O2 -Wall -I../core rta_test.c ../core/rta.c ../core/fft.c ../core/pcm.c -lm -o rta_test && ./rta_test
 
 Sines at band centres read 0 dB in their band; pink noise is flat (within 1.6 dB); white noise rises
-3 dB an octave; A and C weighting; Fast and Slow; the peak hold; 44.1 kHz; PCM formats.
+3 dB an octave; A and C weighting; Fast and Slow; the peak hold; 44.1 kHz; the spectrogram's rows;
+the line (a tone's level at its point, nothing an octave away); PCM formats.
 
 ## The plan
 1. **Bars** (done).
-2. **Spectrogram** (this).
-3. **Line:** the FFT as a curve on a log scale, with a readout where you tap.
+2. **Spectrogram** (done).
+3. **Line** (this): the FFT as a curve on a log scale, with a readout where you tap.
 4. **Pink noise out** through the board's speaker connector or a DAC, for checking a room.
 5. A microphone calibration file (if a measurement microphone such as the UMIK-1 is used).

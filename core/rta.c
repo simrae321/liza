@@ -38,6 +38,11 @@ static int s_rk0[RTA_ROWS], s_rk1[RTA_ROWS];
 static float s_rfr[RTA_ROWS], s_rwt[3][RTA_ROWS];
 static float s_peak_norm;                /* a bin's power to dB against a full-scale sine's peak bin */
 static unsigned char (*s_spec)[RTA_ROWS];
+/* the line: each point's bins (as the rows), its smoothed power, its peak, and the latest in dB for the screen */
+static int s_lk0[RTA_LINE_PTS], s_lk1[RTA_LINE_PTS];
+static float s_lfr[RTA_LINE_PTS], s_lwt[3][RTA_LINE_PTS];
+static float *s_lsm, *s_lpk, *s_lpk_age, *s_ldb, *s_lpk_db;
+static volatile unsigned s_lseq;
 static volatile unsigned s_spec_wr;
 static volatile unsigned s_vseq;         /* even: the view is whole; odd: being written */
 
@@ -76,7 +81,9 @@ bool rta_init(int rate)
         for (int i = 0; i < RTA_N; i++) cg += s_win[i];
         s_peak_norm = (float)(1.0 / ((0.5 * cg) * (0.5 * cg)));
         s_spec = RTA_ALLOC(sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
-        if (!s_spec) return false;
+        s_lsm = RTA_ALLOC(sizeof(float) * RTA_LINE_PTS * 5);
+        if (!s_spec || !s_lsm) return false;
+        s_lpk = s_lsm + RTA_LINE_PTS; s_lpk_age = s_lpk + RTA_LINE_PTS; s_ldb = s_lpk_age + RTA_LINE_PTS; s_lpk_db = s_ldb + RTA_LINE_PTS;
         memset(s_spec, 0, sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
     }
     memset(s_ring, 0, sizeof(float) * RING);
@@ -98,6 +105,23 @@ bool rta_init(int rate)
         }
         if (fc * half > rate / 2.0) { s_rk0[r] = -1; s_rk1[r] = -1; }   /* (above the microphone's range) */
         for (int w = 0; w < 3; w++) s_rwt[w][r] = powf(10, rta_weight_db((float)fc, w) / 10);
+    }
+    for (int i = 0; i < RTA_LINE_PTS; i++) {           /* the line's points: as the spectrogram's rows */
+        const double fc = 20.0 * pow(1000.0, (double)i / (RTA_LINE_PTS - 1)), half = pow(1000.0, 0.5 / (RTA_LINE_PTS - 1));
+        const double lo = fc / half / bin, hi = fc * half / bin;
+        if (hi - lo >= 1.0) {
+            s_lk0[i] = (int)floor(lo + 0.5);
+            s_lk1[i] = (int)floor(hi + 0.5);
+            if (s_lk1[i] > RTA_N / 2) s_lk1[i] = RTA_N / 2;
+        } else {
+            const double k = fc / bin;
+            s_lk0[i] = (int)floor(k);
+            s_lk1[i] = -1;
+            s_lfr[i] = (float)(k - floor(k));
+        }
+        if (fc * half > rate / 2.0) { s_lk0[i] = -1; s_lk1[i] = -1; }
+        for (int w = 0; w < 3; w++) s_lwt[w][i] = powf(10, rta_weight_db((float)fc, w) / 10);
+        s_lsm[i] = 0; s_lpk[i] = RTA_FLOOR; s_lpk_age[i] = 0; s_ldb[i] = RTA_FLOOR; s_lpk_db[i] = RTA_FLOOR;
     }
     for (int b = 0; b < RTA_BANDS; b++) {               /* each band's edges, in bins (a bin's span: k -/+ 1/2) */
         const double lo = RTA_FC[b] * pow(2, -1.0 / 6) / bin, hi = RTA_FC[b] * pow(2, 1.0 / 6) / bin;
@@ -141,8 +165,16 @@ bool rta_step(void)
     const float dt = (float)RTA_HOP / (float)s_rate;
     const float a = 1 - expf(-dt / (s_resp == RTA_SLOW ? 1.0f : 0.125f));
     static int last_weight = -1;                         /* a new weighting: the old levels and peaks don't count */
-    if (s_weight != last_weight) { last_weight = s_weight; s_clear = true; for (int b = 0; b < RTA_BANDS; b++) s_smooth[b] = 0; }
-    if (s_clear) { s_clear = false; for (int b = 0; b < RTA_BANDS; b++) { s_pk[b] = RTA_FLOOR; s_pk_age[b] = 0; } }
+    if (s_weight != last_weight) {
+        last_weight = s_weight; s_clear = true;
+        for (int b = 0; b < RTA_BANDS; b++) s_smooth[b] = 0;
+        for (int i = 0; i < RTA_LINE_PTS; i++) s_lsm[i] = 0;
+    }
+    if (s_clear) {
+        s_clear = false;
+        for (int b = 0; b < RTA_BANDS; b++) { s_pk[b] = RTA_FLOOR; s_pk_age[b] = 0; }
+        for (int i = 0; i < RTA_LINE_PTS; i++) { s_lpk[i] = RTA_FLOOR; s_lpk_age[i] = 0; }
+    }
     rta_view_t v;
     double total = 0;
     for (int b = 0; b < RTA_BANDS; b++) {
@@ -177,6 +209,23 @@ bool rta_step(void)
     }
     __sync_synchronize();
     s_spec_wr = s_spec_wr + 1;
+    s_lseq++;                                            /* the line (odd: being written) */
+    __sync_synchronize();
+    for (int i = 0; i < RTA_LINE_PTS; i++) {
+        float p = 0;
+        if (s_lk0[i] < 0) p = 0;
+        else if (s_lk1[i] < 0) p = s_pow[s_lk0[i]] + (s_pow[s_lk0[i] + 1] - s_pow[s_lk0[i]]) * s_lfr[i];
+        else for (int k = s_lk0[i]; k <= s_lk1[i]; k++) if (s_pow[k] > p) p = s_pow[k];
+        p *= s_peak_norm * s_lwt[s_weight][i];
+        s_lsm[i] += a * (p - s_lsm[i]);
+        const float l = db(s_lsm[i]);
+        s_ldb[i] = l;
+        if (l >= s_lpk[i]) { s_lpk[i] = l; s_lpk_age[i] = 0; }
+        else if ((s_lpk_age[i] += dt) > 2.0f) s_lpk[i] = fmaxf(l, s_lpk[i] - 20 * dt);
+        s_lpk_db[i] = s_lpk[i];
+    }
+    __sync_synchronize();
+    s_lseq++;
     s_vseq++;                                            /* (odd: being written) */
     __sync_synchronize();
     v.seq = s_view.seq + 1;
@@ -187,6 +236,19 @@ bool rta_step(void)
 }
 
 unsigned rta_spec_count(void) { return s_spec_wr; }
+
+void rta_line(float *level, float *peak)
+{
+    if (!s_ldb) { for (int i = 0; i < RTA_LINE_PTS; i++) level[i] = peak[i] = RTA_FLOOR; return; }
+    for (int tries = 0; tries < 100; tries++) {
+        const unsigned a = s_lseq;
+        __sync_synchronize();
+        memcpy(level, s_ldb, sizeof(float) * RTA_LINE_PTS);
+        memcpy(peak, s_lpk_db, sizeof(float) * RTA_LINE_PTS);
+        __sync_synchronize();
+        if (!(a & 1) && a == s_lseq) return;
+    }
+}
 
 bool rta_spec_next(unsigned *seen, unsigned char *col)
 {
