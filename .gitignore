@@ -1,0 +1,29 @@
+# Build output and downloaded components
+build/
+build-*/
+managed_components/
+dependencies.lock
+
+# Local configuration files made by menuconfig and editors. sdkconfig is made by the build from
+# sdkconfig.defaults, which holds every setting that matters.
+sdkconfig
+sdkconfig.old
+.vscode/
+.clangd
+*.zip
+
+# Files the tests write
+test/*.wav
+test/*.mid
+test/**/sw
+*.exe
+
+# Editor and OS clutter
+.DS_Store
+Thumbs.db
+*~
+
+# The PC tests
+test/rta_test
+tools/*.csv
+test/*.csv
