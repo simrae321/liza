@@ -1,1 +1,1 @@
-# liza
+# liza - a sophisticated audio Analyser
