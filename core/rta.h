@@ -2,7 +2,7 @@
  * with Fast or Slow response, flat, A or C weighting, and a peak hold on each band. Plain C.
  *
  * The microphone's task feeds samples (rta_feed); the analysis task works out a new set of levels
- * whenever another RTA_HOP have come (rta_step): a Hann window over the last RTA_N samples, their
+ * whenever another hop have come (rta_step): a Hann window over the last n samples (the FFT's size), their
  * power spectrum, and each band the power of the bins inside it (bins on an edge shared). The screen
  * reads the latest set at any time (rta_view). Levels are dB from a full-scale sine (0 dBFS). */
 #pragma once
@@ -10,8 +10,9 @@
 #include <stdbool.h>
 
 #define RTA_BANDS 31
-#define RTA_N 16384                     /* the FFT: 341 ms at 48 kHz, a bin every 2.9 Hz */
-#define RTA_HOP 2048                    /* a new set every 43 ms at 48 kHz (23 a second) */
+#define RTA_N_MAX 16384                 /* the largest FFT: 341 ms at 48 kHz, a bin every 2.9 Hz */
+#define RTA_N_DEF 16384
+#define RTA_HOP_DEF 2048                /* a new set every 43 ms at 48 kHz (23 a second) */
 #define RTA_FLOOR -120.0f
 
 extern const float RTA_FC[RTA_BANDS];   /* 20, 25, 31.5 ... 20000 */
@@ -30,6 +31,15 @@ bool rta_init(int rate);                /* (again when the rate changes); false:
 void rta_feed(const float *x, int n);   /* the microphone's samples, mono, at its rate */
 bool rta_step(void);                    /* true: a new set was worked out (call until false) */
 void rta_settings(int response, int weighting);
+/* The FFT's size (4096, 8192 or 16384) and the hop (samples between sets: 256 to n/2); taken up by the
+ * analysis at its next set (the levels and peaks start again). Bigger n: finer detail, slower to follow;
+ * smaller hop: more sets a second, more work. rta_size_ok: whether the pair is allowed (about half a
+ * core at most, by rta_load_est). */
+void rta_size(int n, int hop);
+bool rta_size_ok(int n, int hop);
+float rta_load_est(int n, int hop);     /* a core's share, roughly (scaled from a measured 22% at 16384 every 2048) */
+int rta_n(void);                        /* the size in use */
+int rta_hop(void);
 void rta_hold_clear(void);
 void rta_view(rta_view_t *out);
 

@@ -24,6 +24,14 @@ Three views, chosen at the top: **Bars**, **Line** and **Spectrogram**.
 - **Response:** Fast (125 ms) or Slow (1 s), as on a sound level meter.
 - **Weighting:** Flat, A or C (IEC 61672).
 - **Peaks** on or off, **Clear** them, **Freeze** the display, and the **Range**: 60, 90 or 120 dB.
+- **Analysis** (bottom right) opens a panel for the FFT's size and how often a new set is worked out:
+  - **FFT size** 4096, 8192 or 16384 (the default): a bin every 11.7, 5.9 or 2.9 Hz at 48 kHz, each
+    set looking at the last 85, 171 or 341 ms. Bigger shows finer detail (most of all in the bass) but
+    follows changes more slowly.
+  - **New sets** 23, 47, 94 or 188 a second (every 2048, 1024, 512 or 256 samples; 23 is the default).
+    More makes the line and bars move more smoothly and the spectrogram scroll faster, for more work.
+  - It shows the analysis's load on its core, measured, with the expected figure. Pairs expected over
+    about half a core are greyed out (16384 can go to 47 a second, 8192 to 94, 4096 to 188).
 - The microphone's name, rate and bits; "No microphone" when there's none. Plug it in at any time.
 - The settings are kept for next time.
 
@@ -32,8 +40,8 @@ The MPM-1000U isn't a measurement microphone either: it rolls off in the deep ba
 top octave, so read the ends as approximate.
 
 ## How it works
-Every 2048 samples (43 ms at 48 kHz) the last 16384 (341 ms) are windowed (Hann) and put through a
-real FFT, a bin every 2.9 Hz. Each band adds up the power of the bins inside its edges (fc × 2^±1/6),
+Every 2048 samples (43 ms at 48 kHz; or as set) the last 16384 (341 ms; or as set) are windowed (Hann)
+and put through a real FFT, a bin every 2.9 Hz. Each band adds up the power of the bins inside its edges (fc × 2^±1/6),
 sharing the bins on its edges, scaled so a full-scale sine reads 0 dB. Then the weighting, the
 response's smoothing, and the peak hold. The analysis runs on the second core (Liza makes no sound,
 so it has that core to itself); it reports its share of the core in the log once a minute.
@@ -60,7 +68,7 @@ ESP-IDF 5.5.5:
 
 Sines at band centres read 0 dB in their band; pink noise is flat (within 1.6 dB); white noise rises
 3 dB an octave; A and C weighting; Fast and Slow; the peak hold; 44.1 kHz; the spectrogram's rows;
-the line (a tone's level at its point, nothing an octave away); PCM formats.
+the line (a tone's level at its point, nothing an octave away); each FFT size and hop; PCM formats.
 
 ## The plan
 1. **Bars** (done).

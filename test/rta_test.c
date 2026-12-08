@@ -173,6 +173,29 @@ int main(void)
                best, RTA_LINE_HZ(best), lv[best], lv[i500], pk[best]);
         CHECK(fabsf(RTA_LINE_HZ(best) - 1000) < 8 && fabsf(lv[best] + 6) < 1.5f && lv[i500] < -60 && fabsf(pk[best] - lv[best]) < 0.3f);
     }
+    /* the sizes: each allowed pair reads a 1 kHz sine at 0 dB in its band and about -6 dB on the line
+     * (a half-scale one), after the change is taken up; 16384 every 512 is too much work */
+    CHECK(!rta_size_ok(16384, 512) && rta_size_ok(16384, 1024) && rta_size_ok(4096, 256) && !rta_size_ok(4096, 4096));
+    {
+        static const int sz[4][2] = { { 4096, 256 }, { 8192, 512 }, { 8192, 2048 }, { 16384, 1024 } };
+        for (int t = 0; t < 4; t++) {
+            rta_init(48000);
+            rta_settings(RTA_FAST, RTA_FLAT);
+            rta_size(sz[t][0], sz[t][1]);
+            feed(0, 1000, 1.0, 1.5);
+            rta_view_t v;
+            rta_view(&v);
+            static float lv[RTA_LINE_PTS], pk[RTA_LINE_PTS];
+            rta_line(lv, pk);
+            int best = 0;
+            for (int i = 1; i < RTA_LINE_PTS; i++) if (lv[i] > lv[best]) best = i;
+            printf("size %5d every %4d (load ~%2.0f%%): 1 kHz band %+.2f dB, line %+.2f dB at %.0f Hz\n", rta_n(), rta_hop(),
+                   (double)(100 * rta_load_est(sz[t][0], sz[t][1])), v.level[band(1000)], lv[best], RTA_LINE_HZ(best));
+            CHECK(rta_n() == sz[t][0] && rta_hop() == sz[t][1]);
+            CHECK(fabsf(v.level[band(1000)]) < 0.3f && fabsf(lv[best]) < 1.5f && fabsf(RTA_LINE_HZ(best) - 1000) < 15);
+        }
+        rta_size(RTA_N_DEF, RTA_HOP_DEF);
+    }
     /* PCM: 16-bit mono, 24-bit stereo, 24-in-32 */
     {
         const uint8_t a[4] = { 0x00, 0x40, 0x00, 0xC0 };                     /* +0.5, -0.5 */

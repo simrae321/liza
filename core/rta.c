@@ -17,13 +17,15 @@ const float RTA_FC[RTA_BANDS] = {
     1000, 1250, 1600, 2000, 2500, 3150, 4000, 5000, 6300, 8000, 10000, 12500, 16000, 20000,
 };
 
-#define RING (2 * RTA_N)
+#define RING (2 * RTA_N_MAX)
 static float *s_ring;                    /* the last RING samples (the feeding task writes, the analysis reads) */
 static volatile unsigned s_wr;           /* samples written so far (its place: s_wr % RING) */
 static unsigned s_done;                  /* ... up to where the last set was worked out */
 static float *s_win, *s_x, *s_pow;       /* the Hann window; the windowed samples; the bins' power */
 static fft_t *s_fft;
 static int s_rate;
+static int s_n, s_hop;                   /* in use */
+static volatile int s_want_n = RTA_N_DEF, s_want_hop = RTA_HOP_DEF;
 static float s_norm;                     /* bins' power to mean square, against a full-scale sine's */
 static int s_lo[RTA_BANDS], s_hi[RTA_BANDS];        /* each band's bins ... */
 static float s_wlo[RTA_BANDS], s_whi[RTA_BANDS];    /* ... and the share of its edge bins inside it */
@@ -59,48 +61,59 @@ float rta_weight_db(float f, int w)
     return (float)(20 * log10(ra) + 2.0000);
 }
 
-bool rta_init(int rate)
+float rta_load_est(int n, int hop)
 {
-    s_rate = rate;
-    if (!s_fft) {
-        s_fft = fft_new(RTA_N);
-        s_ring = RTA_ALLOC(sizeof(float) * RING);
-        s_win = RTA_ALLOC(sizeof(float) * RTA_N);
-        s_x = RTA_ALLOC(sizeof(float) * RTA_N);
-        s_pow = RTA_ALLOC(sizeof(float) * (RTA_N / 2 + 1));
-        if (!s_fft || !s_ring || !s_win || !s_x || !s_pow) return false;
-        double sw2 = 0;
-        for (int i = 0; i < RTA_N; i++) {
-            s_win[i] = (float)(0.5 - 0.5 * cos(2 * M_PI * i / RTA_N));
+    int lg = 0;
+    while ((1 << lg) < n) lg++;
+    /* the FFT's n log n, and about 18000 of the same for each set's bands, rows and points (as counted
+     * on the PC); 16384 every 2048 measured 22% on the P4 */
+    return 0.22f * ((float)n * (float)lg + 18000.0f) / (16384.0f * 14.0f + 18000.0f) * (2048.0f / (float)hop);
+}
+bool rta_size_ok(int n, int hop)
+{
+    return (n == 4096 || n == 8192 || n == 16384) && hop >= 256 && hop <= n / 2 && (hop & (hop - 1)) == 0
+           && rta_load_est(n, hop) < 0.5f;
+}
+void rta_size(int n, int hop)
+{
+    if (!rta_size_ok(n, hop)) { n = RTA_N_DEF; hop = RTA_HOP_DEF; }
+    s_want_hop = hop;
+    s_want_n = n;
+}
+int rta_n(void) { return s_n ? s_n : s_want_n; }
+int rta_hop(void) { return s_hop ? s_hop : s_want_hop; }
+
+/* for the size wanted: its FFT, window and scaling; then (with the rate) each band's, row's and point's bins */
+static bool set_size(void)
+{
+    const int n = s_want_n;
+    if (n != s_n || !s_fft) {
+        fft_t *f = fft_new(n);                           /* (the new one first: if no memory, the old one stays) */
+        if (!f) return false;
+        fft_free(s_fft);
+        s_fft = f;
+        s_n = n;
+        double sw2 = 0, cg = 0;
+        for (int i = 0; i < n; i++) {
+            s_win[i] = 0.5f - 0.5f * cosf(2 * (float)M_PI * (float)i / (float)n);
             sw2 += (double)s_win[i] * s_win[i];
+            cg += s_win[i];
         }
         /* Parseval: the mean square is 2 * sum |X|^2 / (N * sum w^2) over the half spectrum; a full-scale
-         * sine's is 1/2, so dividing by that makes it 0 dB. */
-        s_norm = (float)(2.0 / (RTA_N * sw2) / 0.5);
-        double cg = 0;                                   /* the window's sum: a sine's peak bin is (A/2 * sum)^2 */
-        for (int i = 0; i < RTA_N; i++) cg += s_win[i];
+         * sine's is 1/2, so dividing by that makes it 0 dB. A sine's peak bin is (A/2 * sum w)^2. */
+        s_norm = (float)(2.0 / (n * sw2) / 0.5);
         s_peak_norm = (float)(1.0 / ((0.5 * cg) * (0.5 * cg)));
-        s_spec = RTA_ALLOC(sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
-        s_lsm = RTA_ALLOC(sizeof(float) * RTA_LINE_PTS * 9);
-        s_lk0 = RTA_ALLOC(sizeof(int) * RTA_LINE_PTS * 2);
-        if (!s_spec || !s_lsm || !s_lk0) return false;
-        s_lk1 = s_lk0 + RTA_LINE_PTS;
-        s_lfr = s_lsm + RTA_LINE_PTS * 5;
-        for (int w = 0; w < 3; w++) s_lwt[w] = s_lfr + RTA_LINE_PTS * (1 + w);
-        s_lpk = s_lsm + RTA_LINE_PTS; s_lpk_age = s_lpk + RTA_LINE_PTS; s_ldb = s_lpk_age + RTA_LINE_PTS; s_lpk_db = s_ldb + RTA_LINE_PTS;
-        memset(s_spec, 0, sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
     }
-    memset(s_ring, 0, sizeof(float) * RING);
-    s_wr = 0;
-    s_done = 0;
-    const double bin = (double)rate / RTA_N;
+    s_hop = s_want_hop;
+    const int rate = s_rate;
+    const double bin = (double)rate / n;
     for (int r = 0; r < RTA_ROWS; r++) {                /* the spectrogram's rows */
         const double fc = 20.0 * pow(1000.0, (double)r / (RTA_ROWS - 1)), half = pow(1000.0, 0.5 / (RTA_ROWS - 1));
         const double lo = fc / half / bin, hi = fc * half / bin;
         if (hi - lo >= 1.0) {                           /* several bins: the loudest */
             s_rk0[r] = (int)floor(lo + 0.5);
             s_rk1[r] = (int)floor(hi + 0.5);
-            if (s_rk1[r] > RTA_N / 2) s_rk1[r] = RTA_N / 2;
+            if (s_rk1[r] > n / 2) s_rk1[r] = n / 2;
         } else {                                        /* less than a bin: between the two nearest */
             const double k = fc / bin;
             s_rk0[r] = (int)floor(k);
@@ -116,7 +129,7 @@ bool rta_init(int rate)
         if (hi - lo >= 1.0) {
             s_lk0[i] = (int)floor(lo + 0.5);
             s_lk1[i] = (int)floor(hi + 0.5);
-            if (s_lk1[i] > RTA_N / 2) s_lk1[i] = RTA_N / 2;
+            if (s_lk1[i] > n / 2) s_lk1[i] = n / 2;
         } else {
             const double k = fc / bin;
             s_lk0[i] = (int)floor(k);
@@ -130,7 +143,7 @@ bool rta_init(int rate)
     for (int b = 0; b < RTA_BANDS; b++) {               /* each band's edges, in bins (a bin's span: k -/+ 1/2) */
         const double lo = RTA_FC[b] * pow(2, -1.0 / 6) / bin, hi = RTA_FC[b] * pow(2, 1.0 / 6) / bin;
         int kl = (int)floor(lo + 0.5), kh = (int)floor(hi + 0.5);
-        if (kh > RTA_N / 2) kh = RTA_N / 2;
+        if (kh > n / 2) kh = n / 2;
         s_lo[b] = kl; s_hi[b] = kh;
         s_wlo[b] = (float)(kl + 0.5 - lo);              /* the part of bin kl above the lower edge */
         s_whi[b] = (float)(hi - (kh - 0.5));            /* the part of bin kh below the upper edge */
@@ -140,6 +153,31 @@ bool rta_init(int rate)
         s_pk[b] = RTA_FLOOR; s_pk_age[b] = 0;
     }
     return true;
+}
+
+bool rta_init(int rate)
+{
+    s_rate = rate;
+    if (!s_ring) {
+        s_ring = RTA_ALLOC(sizeof(float) * RING);
+        s_win = RTA_ALLOC(sizeof(float) * RTA_N_MAX);
+        s_x = RTA_ALLOC(sizeof(float) * RTA_N_MAX);
+        s_pow = RTA_ALLOC(sizeof(float) * (RTA_N_MAX / 2 + 1));
+        if (!s_ring || !s_win || !s_x || !s_pow) return false;
+        s_spec = RTA_ALLOC(sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
+        s_lsm = RTA_ALLOC(sizeof(float) * RTA_LINE_PTS * 9);
+        s_lk0 = RTA_ALLOC(sizeof(int) * RTA_LINE_PTS * 2);
+        if (!s_spec || !s_lsm || !s_lk0) return false;
+        s_lk1 = s_lk0 + RTA_LINE_PTS;
+        s_lfr = s_lsm + RTA_LINE_PTS * 5;
+        for (int w = 0; w < 3; w++) s_lwt[w] = s_lfr + RTA_LINE_PTS * (1 + w);
+        s_lpk = s_lsm + RTA_LINE_PTS; s_lpk_age = s_lpk + RTA_LINE_PTS; s_ldb = s_lpk_age + RTA_LINE_PTS; s_lpk_db = s_ldb + RTA_LINE_PTS;
+        memset(s_spec, 0, sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
+    }
+    memset(s_ring, 0, sizeof(float) * RING);
+    s_wr = 0;
+    s_done = 0;
+    return set_size();
 }
 
 void rta_feed(const float *x, int n)
@@ -159,14 +197,19 @@ static float db(float p) { return p > 1e-12f ? 10 * log10f(p) : RTA_FLOOR; }
 bool rta_step(void)
 {
     if (!s_fft) return false;
+    if (s_want_n != s_n || s_want_hop != s_hop) {      /* a new size: the levels and peaks start again */
+        set_size();
+        s_clear = true;
+    }
+    const int n = s_n, hop = s_hop;
     const unsigned w = s_wr;
-    if (w - s_done < RTA_HOP) return false;
-    if (w - s_done > RING - RTA_N) s_done = w - RTA_HOP;   /* (fallen behind: catch up to the newest) */
-    s_done += RTA_HOP;
-    const unsigned end = s_done;                         /* the window: the RTA_N samples before 'end' */
-    for (int i = 0; i < RTA_N; i++) s_x[i] = s_ring[(end - RTA_N + (unsigned)i) % RING] * s_win[i];
+    if (w - s_done < (unsigned)hop) return false;
+    if (w - s_done > RING - (unsigned)n) s_done = w - (unsigned)hop;   /* (fallen behind: catch up to the newest) */
+    s_done += (unsigned)hop;
+    const unsigned end = s_done;                         /* the window: the n samples before 'end' */
+    for (int i = 0; i < n; i++) s_x[i] = s_ring[(end - (unsigned)n + (unsigned)i) % RING] * s_win[i];
     fft_power(s_fft, s_x, s_pow);
-    const float dt = (float)RTA_HOP / (float)s_rate;
+    const float dt = (float)hop / (float)s_rate;
     const float a = 1 - expf(-dt / (s_resp == RTA_SLOW ? 1.0f : 0.125f));
     static int last_weight = -1;                         /* a new weighting: the old levels and peaks don't count */
     if (s_weight != last_weight) {
@@ -183,7 +226,7 @@ bool rta_step(void)
     double total = 0;
     for (int b = 0; b < RTA_BANDS; b++) {
         float p = 0;
-        if (s_lo[b] <= RTA_N / 2 && s_hi[b] >= 0) {
+        if (s_lo[b] <= n / 2 && s_hi[b] >= 0) {
             if (s_lo[b] == s_hi[b]) p = s_pow[s_lo[b]] * s_wlo[b];
             else {
                 p = s_pow[s_lo[b]] * s_wlo[b] + s_pow[s_hi[b]] * s_whi[b];

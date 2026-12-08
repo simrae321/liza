@@ -4,3 +4,4 @@
 #pragma once
 
 void analyser_start(void);
+extern volatile float g_rta_load;       /* the analysis's share of its core over the last 2 s (0..1) */
