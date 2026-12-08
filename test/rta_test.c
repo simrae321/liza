@@ -131,6 +131,34 @@ int main(void)
     feed(0, 1000, 1.0, 1.5);
     rta_view(&v);
     CHECK(fabsf(v.level[band(1000)]) < 0.3f);
+    /* the spectrogram: a 1 kHz sine at full scale and one at 100 Hz, -20 dB: their rows near 0 and -20 dB,
+     * rows an octave away far below; the columns come in order, one a set; far behind, it skips */
+    s_rate = 48000;
+    rta_init(48000);
+    rta_settings(RTA_FAST, RTA_FLAT);
+    {
+        unsigned seen = rta_spec_count();
+        feed(0, 1000, 1.0, 1.0);
+        unsigned char col[RTA_ROWS];
+        int got = 0;
+        while (rta_spec_next(&seen, col)) got++;
+        int r1k = 0, best = 0;
+        for (int r = 0; r < RTA_ROWS; r++) if (col[r] > best) { best = col[r]; r1k = r; }
+        const float d1k = best / 2.0f - 120, f = RTA_ROW_HZ(r1k);
+        const int r500 = (int)lroundf((RTA_ROWS - 1) * log10f(500 / 20.0f) / 3);
+        printf("spectrogram: %d columns after 1 s (want %d at most); loudest row %d (%.0f Hz) at %+.1f dB; 500 Hz row %+.1f dB\n",
+               got, RTA_COLS - 2, r1k, f, d1k, col[r500] / 2.0f - 120);
+        CHECK(got >= 20 && got <= RTA_COLS - 2);
+        CHECK(fabsf(f - 1000) < 15 && fabsf(d1k) < 0.6f && col[r500] / 2.0f - 120 < -60);
+        feed(0, 100, 0.1, 1.0);
+        while (rta_spec_next(&seen, col)) { }
+        const int r100 = (int)lroundf((RTA_ROWS - 1) * log10f(100 / 20.0f) / 3);
+        float b100 = -200;
+        for (int r = r100 - 2; r <= r100 + 2; r++) b100 = fmaxf(b100, col[r] / 2.0f - 120);
+        printf("  100 Hz at -20 dB: its rows %+.1f dB\n", b100);
+        CHECK(fabsf(b100 + 20) < 1.0f);
+        CHECK(!rta_spec_next(&seen, col));
+    }
     /* PCM: 16-bit mono, 24-bit stereo, 24-in-32 */
     {
         const uint8_t a[4] = { 0x00, 0x40, 0x00, 0xC0 };                     /* +0.5, -0.5 */
