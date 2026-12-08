@@ -1,0 +1,146 @@
+/* Liza's analyser on the PC: sines land in their band at the right level, pink noise is flat, white
+ * noise rises 3 dB an octave, A and C weighting, Fast and Slow, the peak hold, 44.1 kHz, and a
+ * microphone's PCM to float.
+ *   cc -O2 -Wall -I../core rta_test.c ../core/rta.c ../core/fft.c ../core/pcm.c -lm -o rta_test && ./rta_test */
+#include "rta.h"
+#include "pcm.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %d: %s\n", __LINE__, #c); fails++; } } while (0)
+
+static int s_rate = 48000;
+static double s_ph;
+static unsigned s_seed = 1;
+static double rnd(void) { s_seed = s_seed * 1664525u + 1013904223u; return (s_seed >> 8) / 8388608.0 - 1; }
+static double s_pk[7];                   /* (pink noise: Paul Kellet's filter) */
+
+/* feeds secs of: a sine at hz and amplitude amp (kind 0), white (1) or pink noise (2), and analyses */
+static void feed(int kind, double hz, double amp, double secs)
+{
+    float b[512];
+    const int n = (int)(secs * s_rate);
+    for (int i = 0; i < n; i += 512) {
+        const int k = n - i < 512 ? n - i : 512;
+        for (int j = 0; j < k; j++) {
+            double v = 0;
+            if (kind == 0) { v = amp * sin(s_ph); s_ph += 2 * M_PI * hz / s_rate; }
+            else if (kind == 1) v = amp * rnd();
+            else {
+                const double w = rnd();
+                s_pk[0] = 0.99886 * s_pk[0] + w * 0.0555179; s_pk[1] = 0.99332 * s_pk[1] + w * 0.0750759;
+                s_pk[2] = 0.96900 * s_pk[2] + w * 0.1538520; s_pk[3] = 0.86650 * s_pk[3] + w * 0.3104856;
+                s_pk[4] = 0.55000 * s_pk[4] + w * 0.5329522; s_pk[5] = -0.7616 * s_pk[5] - w * 0.0168980;
+                v = amp * (s_pk[0] + s_pk[1] + s_pk[2] + s_pk[3] + s_pk[4] + s_pk[5] + s_pk[6] + w * 0.5362) * 0.11;
+                s_pk[6] = w * 0.115926;
+            }
+            b[j] = (float)v;
+        }
+        rta_feed(b, k);
+        while (rta_step()) { }
+    }
+}
+static int band(float hz) { for (int b = 0; b < RTA_BANDS; b++) if (fabsf(RTA_FC[b] - hz) < 0.01f * hz) return b; return -1; }
+
+int main(void)
+{
+    rta_view_t v;
+    /* sines, full scale, at band centres: 0 dB in their band, little in the next ones */
+    CHECK(rta_init(48000));
+    rta_settings(RTA_FAST, RTA_FLAT);
+    static const float hz[] = { 31.5f, 63, 125, 250, 1000, 4000, 16000 };
+    for (int i = 0; i < 7; i++) {
+        rta_init(48000);
+        feed(0, hz[i], 1.0, 1.5);
+        rta_view(&v);
+        const int b = band(hz[i]);
+        const float nb = fmaxf(b > 0 ? v.level[b - 1] : -200, b < RTA_BANDS - 1 ? v.level[b + 1] : -200);
+        printf("sine %6.1f Hz: its band %+.2f dB, the next %+.1f dB, total %+.2f\n", hz[i], v.level[b], nb, v.total);
+        CHECK(fabsf(v.level[b]) < (hz[i] < 100 ? 1.0f : 0.3f));
+        CHECK(nb < (hz[i] < 100 ? -8 : -20));
+        CHECK(fabsf(v.total) < 0.3f);
+    }
+    /* level follows amplitude: -20 dB */
+    rta_init(48000);
+    feed(0, 1000, 0.1, 1.5);
+    rta_view(&v);
+    CHECK(fabsf(v.level[band(1000)] + 20) < 0.3f);
+    /* pink noise: flat (within 2.5 dB of its mean, 31.5 Hz - 16 kHz) on Slow */
+    rta_init(48000);
+    rta_settings(RTA_SLOW, RTA_FLAT);
+    feed(2, 0, 0.5, 20);
+    rta_view(&v);
+    double mean = 0; int nb = 0;
+    for (int b = band(31.5f); b <= band(16000); b++) { mean += v.level[b]; nb++; }
+    mean /= nb;
+    float worst = 0;
+    for (int b = band(31.5f); b <= band(16000); b++) worst = fmaxf(worst, fabsf(v.level[b] - (float)mean));
+    printf("pink noise: bands within %.2f dB of their mean (%.1f dB)\n", worst, mean);
+    CHECK(worst < 2.5f);
+    /* white noise: 3 dB an octave: 1 kHz to 8 kHz, 9 dB */
+    rta_init(48000);
+    feed(1, 0, 0.3, 10);
+    rta_view(&v);
+    const float slope = v.level[band(8000)] - v.level[band(1000)];
+    printf("white noise: 8 kHz is %.2f dB above 1 kHz (want 9)\n", slope);
+    CHECK(fabsf(slope - 9) < 1.0f);
+    /* weighting: A at 100 Hz -19.1, at 1 kHz 0; C at 31.5 Hz -3.0 */
+    CHECK(fabsf(rta_weight_db(100, RTA_A) + 19.1f) < 0.1f && fabsf(rta_weight_db(1000, RTA_A)) < 0.05f);
+    CHECK(fabsf(rta_weight_db(31.5f, RTA_C) + 3.0f) < 0.1f && fabsf(rta_weight_db(1000, RTA_C)) < 0.05f);
+    rta_init(48000);
+    rta_settings(RTA_FAST, RTA_A);
+    feed(0, 100, 1.0, 1.5);
+    rta_view(&v);
+    printf("100 Hz sine, A-weighted: %+.2f dB (want -19.1)\n", v.level[band(100)]);
+    CHECK(fabsf(v.level[band(100)] + 19.1f) < 0.4f);
+    /* Fast and Slow: a tone after silence; how close after 0.6 s and 3 s */
+    for (int r = 0; r < 2; r++) {
+        rta_init(48000);
+        rta_settings(r, RTA_FLAT);
+        feed(0, 1000, 0.0, 1.0);
+        feed(0, 1000, 1.0, 0.6);
+        rta_view(&v);
+        const float at06 = v.level[band(1000)];
+        feed(0, 1000, 1.0, 2.4);
+        rta_view(&v);
+        printf("%s: 0.6 s after a tone starts %+.1f dB, 3 s after %+.2f dB\n", r ? "Slow" : "Fast", at06, v.level[band(1000)]);
+        if (r == RTA_FAST) CHECK(at06 > -1.0f);
+        else CHECK(at06 < -2.0f && v.level[band(1000)] > -1.0f);
+    }
+    /* the peak hold: 2 s at the tone's level after it stops, then falling 20 dB a second */
+    rta_init(48000);
+    rta_settings(RTA_FAST, RTA_FLAT);
+    feed(0, 1000, 1.0, 1.0);
+    feed(0, 1000, 0.0, 1.6);
+    rta_view(&v);
+    const float held = v.peak[band(1000)], now = v.level[band(1000)];
+    feed(0, 1000, 0.0, 1.5);
+    rta_view(&v);
+    printf("peak hold: %+.1f dB held 1.6 s on (level %+.1f); then %+.1f dB\n", held, now, v.peak[band(1000)]);
+    CHECK(held > -0.5f && now < -40 && v.peak[band(1000)] < -10 && v.peak[band(1000)] > -40);
+    rta_hold_clear();
+    feed(0, 1000, 0.0, 0.1);
+    rta_view(&v);
+    CHECK(v.peak[band(1000)] < -60);
+    /* 44.1 kHz: the 20 kHz band still there (just under Nyquist); 1 kHz right */
+    s_rate = 44100;
+    rta_init(44100);
+    feed(0, 1000, 1.0, 1.5);
+    rta_view(&v);
+    CHECK(fabsf(v.level[band(1000)]) < 0.3f);
+    /* PCM: 16-bit mono, 24-bit stereo, 24-in-32 */
+    {
+        const uint8_t a[4] = { 0x00, 0x40, 0x00, 0xC0 };                     /* +0.5, -0.5 */
+        const uint8_t b[6] = { 0, 0, 0x40, 0, 0, 0x20 };                       /* L 0.5, R 0.25 */
+        const uint8_t c[4] = { 0, 0, 0, 0x40 };                                /* 0.5 */
+        float o[4];
+        CHECK(pcm_to_float(a, 4, 2, 1, o, 4) == 2 && fabsf(o[0] - 0.5f) < 1e-6f && fabsf(o[1] + 0.5f) < 1e-6f);
+        CHECK(pcm_to_float(b, 6, 3, 2, o, 4) == 1 && fabsf(o[0] - 0.375f) < 1e-6f);
+        CHECK(pcm_to_float(c, 4, 4, 1, o, 4) == 1 && fabsf(o[0] - 0.5f) < 1e-6f);
+    }
+    printf(fails ? "%d FAILED\n" : "all passed\n", fails);
+    return fails != 0;
+}

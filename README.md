@@ -1,1 +1,55 @@
-# liza - a sophisticated audio Analyser
+# Liza: an audio spectrum analyser
+
+A real-time spectrum analyser on the ESP32-P4 7" board (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B), with a
+USB microphone (USB Audio Class 1, such as the Marantz MPM-1000U) in its USB-A port.
+
+## On the screen
+- **31 bars**, one each third of an octave from 20 Hz to 20 kHz (the ISO centres), on a dB scale, with
+  a **peak mark** on each (held for 2 s, then falling 20 dB a second). A bar turns red above −3 dBFS.
+- **The total level** (all the bands together) at the top right.
+- **Response:** Fast (125 ms) or Slow (1 s), as on a sound level meter.
+- **Weighting:** Flat, A or C (IEC 61672).
+- **Peaks** on or off, **Clear** them, **Freeze** the display, and the **Range**: 60, 90 or 120 dB.
+- The microphone's name, rate and bits; "No microphone" when there's none. Plug it in at any time.
+- The settings are kept for next time.
+
+Levels are dB from a full-scale sine (dBFS), not sound pressure: the microphone isn't calibrated.
+The MPM-1000U isn't a measurement microphone either: it rolls off in the deep bass and rises in the
+top octave, so read the ends as approximate.
+
+## How it works
+Every 2048 samples (43 ms at 48 kHz) the last 16384 (341 ms) are windowed (Hann) and put through a
+real FFT, a bin every 2.9 Hz. Each band adds up the power of the bins inside its edges (fc × 2^±1/6),
+sharing the bins on its edges, scaled so a full-scale sine reads 0 dB. Then the weighting, the
+response's smoothing, and the peak hold. The analysis runs on the second core (Liza makes no sound,
+so it has that core to itself); it reports its share of the core in the log once a minute.
+
+## The parts
+- `core/fft.c`: a real FFT in single precision (n real samples as n/2 complex ones).
+- `core/rta.c`: the bands, weighting, smoothing and peak hold, fed by the microphone and read by the
+  screen without locks.
+- `core/pcm.c`: a microphone's PCM (16, 24 or 32-bit, any channels) to mono float.
+- `main/`: the firmware. From Humble (and Sienna 16 before it): `board.c`, `usb_core.c`, `mic.c`
+  (Espressif's `usb_host_uac` driver), `ui_kit.c`, `lv_mem_psram.c`. New: `analyser.c` (the analysis
+  task) and `ui.c` (the screen).
+
+## Building
+ESP-IDF 5.5.5:
+
+    idf.py set-target esp32p4
+    idf.py build flash monitor
+
+## Tests (on the PC)
+
+    cd test
+    cc -O2 -Wall -I../core rta_test.c ../core/rta.c ../core/fft.c ../core/pcm.c -lm -o rta_test && ./rta_test
+
+Sines at band centres read 0 dB in their band; pink noise is flat (within 1.6 dB); white noise rises
+3 dB an octave; A and C weighting; Fast and Slow; the peak hold; 44.1 kHz; PCM formats.
+
+## The plan
+1. **Bars** (this).
+2. **Line:** the FFT as a curve on a log scale, with a readout where you tap.
+3. **Spectrogram:** a scrolling colour waterfall.
+4. **Pink noise out** through the board's speaker connector or a DAC, for checking a room.
+5. A microphone calibration file (if a measurement microphone such as the UMIK-1 is used).
