@@ -2,6 +2,8 @@
  * Liza: an audio spectrum analyser on the ESP32-P4 7" board (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B).
  *
  *   the USB microphone (mic.c) ──> the analyser (core/rta.c, on core 1) ──> the screen (ui.c)
+ *   the signal generator (core/gen.c) ──> the sound output (audio_out.c): the 7B's speaker connector
+ *                                         and a DAC on the P3 header
  *
  * The screen's set-up, the USB host, the microphone driver and the screen's building blocks come
  * from Humble (and before it Sienna 16).
@@ -13,6 +15,7 @@
 #include "board.h"
 #include "mic.h"
 #include "analyser.h"
+#include "audio_out.h"
 #include "ui.h"
 
 static const char *TAG = "liza";
@@ -42,6 +45,7 @@ void app_main(void)
         board_brightness(100);
     }
     analyser_start();
+    if (!audio_out_start()) ESP_LOGE(TAG, "no sound output: the generator is silent");
     mic_start();                                        /* the USB port: a microphone, whenever one is plugged in */
     ram_note("all started");
 }
