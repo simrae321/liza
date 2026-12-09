@@ -45,6 +45,9 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
     - **Room:** all 500 ms, so the room's reflections and its first half second are in it.
     - **Auto:** up to a quarter of a millisecond before the first reflection (the first sharp copy of
       the direct sound within 20 dB of it, from 1 to 50 ms): the speaker alone, as if outdoors.
+    - **Cursor:** you choose. Show IR, then tap or drag where the window should end (the part used is
+      shaded, and the readout gives the time and the lowest frequency it holds); let go, and every
+      curve's response is worked out again for it. Show Resp. to see the result. It's kept.
     - **2, 5 or 10 ms:** fixed.
     - A window of T ms only holds the speaker's response down to about 1000 / T Hz (4 ms: 250 Hz).
       Below that the curve is dotted, and the line at the top says where. So: a gated curve for the

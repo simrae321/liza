@@ -11,6 +11,9 @@
  * Response opens a panel: Fast (125 ms), 250 ms, 500 ms, Slow (1 s), 2 s, 5 s, 10 s, or Average, which
  * counts every set the same for as long as it runs (its time on the button; Clear starts it again).
  *
+ * Window Cursor: on the impulse view, tap or drag where the response's window should end (it's shaded);
+ * let go and every curve's response is worked out again for it. Show Resp. to see the result.
+ *
  * Show [Resp.][IR] switches the measurement's graph to its impulse response (the chosen curve): Zoom
  * 5, 20, 100 or 500 ms from 1 ms before the arrival, on a dB scale (the energy-time curve, against the
  * peak) or Linear. The line above gives the reverberation time (RT60) in octaves; tap a reflection for
@@ -299,8 +302,11 @@ static int s_mz_v = 1;                          /* its zoom: MZOOM[s_mz_v] ms */
 static const int MZOOM[4] = { 5, 20, 100, 500 };
 /* the response's window (gating): the room's 500 ms, up to the first reflection, or a fixed time */
 static int s_mw_v;
-static const char *const MWIN_N[5] = { "Room", "Auto", "2 ms", "5 ms", "10 ms" };
-static const float MWIN[5] = { 500, 0, 2, 5, 10 };
+#define MW_N 6
+#define MW_CURSOR 2                             /* the window ends where the impulse view's cursor was put */
+static const char *const MWIN_N[MW_N] = { "Room", "Auto", "Cursor", "2 ms", "5 ms", "10 ms" };
+static const float MWIN[MW_N] = { 500, 0, 0, 2, 5, 10 };
+static float s_mcut = 5;                        /* the cursor's window, ms */
 static float *s_gr[4];                          /* each curve's response through its window (PSRAM) */
 static float s_gwin[4], s_glo[4];               /* the window, ms; the lowest frequency it holds (0: the room's) */
 static bool s_gnone[4];                         /* Auto found no reflection */
@@ -315,7 +321,7 @@ static void apply_window(int i)                 /* a curve's response through th
     if (!s_gr[i]) s_gr[i] = BIG_ALLOC(sizeof(float) * MEAS_PTS);
     if (!s_gr[i]) return;
     s_gnone[i] = false;
-    float w = MWIN[s_mw_v];
+    float w = s_mw_v == MW_CURSOR ? s_mcut : MWIN[s_mw_v];
     if (s_mw_v == 1) {                          /* Auto: a quarter of a millisecond before the first reflection */
         const float fr = meas_first_reflection(s_m[i]->ir);
         if (fr > 0) w = fmaxf(0.5f, fr - 0.25f);
@@ -449,7 +455,8 @@ static void draw_ir(void)
     static const float step[4] = { 1, 5, 20, 100 };
     for (float t = 0; t < (float)MZOOM[s_mz_v]; t += step[s_mz_v]) { const int x = ir_x_of(t); if (x >= 0 && x < GW) vl[x] = t == 0 ? 2 : 1; }
     const bool sel0 = s_msel >= 0 && s_mused[s_msel] && s_mvis[s_msel];
-    const int wx = sel0 && s_gwin[s_msel] < 500 ? ir_x_of(s_gwin[s_msel]) : -1;   /* the response's window, shaded */
+    const float wn = s_mw_v == MW_CURSOR ? s_mcut : sel0 ? s_gwin[s_msel] : 500;   /* (the cursor's, as it's dragged) */
+    const int wx = sel0 && wn < 500 ? ir_x_of(wn) : -1;   /* the response's window, shaded */
     const uint16_t gbg = lv_color_to_u16(lv_color_mix(lv_color_hex(MCOL[sel0 ? s_msel : 0]), lv_color_hex(C_PANEL), 40));
     for (int y = 0; y < GH; y++) {
         uint16_t *p = s_px + y * GW;
@@ -495,7 +502,9 @@ static bool ir_readout(void)                    /* time after the arrival, level
     ir_col(m, ir_peak(m), s_mark, &lo, &hi, &d);
     const float t = ir_ms_at(s_mark);
     char b[128];
-    if (fabsf(t) < 0.06f) snprintf(b, sizeof(b), "Arrival (%.1f ms after the sweep left)   %.1f dB", (double)m->delay_ms, (double)d);
+    if (s_mw_v == MW_CURSOR && t >= 0.3f)
+        snprintf(b, sizeof(b), "Window to %.2f ms   %.1f dB   the speaker alone above %.0f Hz", (double)t, (double)d, (double)(1000 / t));
+    else if (fabsf(t) < 0.06f) snprintf(b, sizeof(b), "Arrival (%.1f ms after the sweep left)   %.1f dB", (double)m->delay_ms, (double)d);
     else snprintf(b, sizeof(b), "%+.2f ms   %.1f dB   %s%.2f m %s", (double)t, (double)d, "", (double)fabsf(t * 0.343f),
                   t > 0 ? "further" : "before");
     if (strcmp(b, lv_label_get_text(s_read))) lv_label_set_text(s_read, b);
@@ -539,8 +548,9 @@ static void graph_cb(lv_event_t *e)             /* a tap or a drag on the line o
     lv_obj_get_coords(s_graph, &a);
     int x = p.x - a.x1;
     x = x < 0 ? 0 : x >= GW ? GW - 1 : x;
+    const bool cut = s_view == 3 && s_mir && s_mw_v == MW_CURSOR;   /* the cursor sets the response's window */
     if (c == LV_EVENT_PRESSED) {
-        if (s_mark >= 0 && abs(x - s_mark) <= 12) { s_mark = -1; s_drag = false; }
+        if (s_mark >= 0 && abs(x - s_mark) <= 12 && !cut) { s_mark = -1; s_drag = false; }
         else { s_mark = x; s_drag = true; }
     } else if (c == LV_EVENT_PRESSING) {
         if (!s_drag || x == s_mark) return;
@@ -548,12 +558,18 @@ static void graph_cb(lv_event_t *e)             /* a tap or a drag on the line o
     } else if (c == LV_EVENT_RELEASED) {
         if (!s_drag) return;
         s_drag = false;
+        if (cut) {                              /* the window: worked out again for every curve, once let go */
+            keep("mcut", (int)lroundf(s_mcut * 100));
+            for (int i = 0; i < MCURVES; i++) if (s_mused[i]) { apply_window(i); meas_resmooth(i); }
+            draw_meas();
+            return;
+        }
         if (s_view == 2 && s_have_line) {       /* to the top of a tone near it */
             int best = s_mark;
             for (int i = s_mark - 8; i <= s_mark + 8; i++) if (i >= 0 && i < GW && s_ll[i] > s_ll[best]) best = i;
             if (s_ll[best] > s_ll[s_mark] + 3) s_mark = best;
         }
-        if (s_view == 3 && s_mir && s_msel >= 0 && s_mused[s_msel]) {   /* to the top of a reflection near it */
+        if (s_view == 3 && s_mir && s_msel >= 0 && s_mused[s_msel] && !cut) {   /* to the top of a reflection near it */
             const meas_result_t *m = s_m[s_msel];
             const float pk = ir_peak(m);
             float lo, hi, d0, d, bd = -1000;
@@ -564,6 +580,7 @@ static void graph_cb(lv_event_t *e)             /* a tap or a drag on the line o
             if (bd > d0 + 3) s_mark = best;
         }
     } else return;
+    if (cut) s_mcut = fminf(500, fmaxf(0.3f, ir_ms_at(s_mark)));   /* (shaded as it moves) */
     if (s_view == 3) draw_meas(); else draw_line();
 }
 
@@ -1020,6 +1037,8 @@ static void show_meas(void)
     lv_label_set_text(lv_obj_get_child(s_msmb, 0), MSMOOTH_N[s_msm_v]);   /* ("1/6 oct" etc.) */
     lit(s_mdb, s_mdist);
     lv_label_set_text(lv_obj_get_child(s_mwb, 0), MWIN_N[s_mw_v]);
+    lv_label_set_text(s_hint, s_mw_v == MW_CURSOR ? (s_mir ? "Tap or drag where the window should end" : "Set the window on the IR view")
+                                                 : "Tap the graph for a readout");
     lit(s_mwb, s_mw_v != 0);
     lit(s_mshow[0], !s_mir);
     lit(s_mshow[1], s_mir);
@@ -1064,7 +1083,7 @@ static void info_curve(int i)
     if (s_gnone[i]) snprintf(b + n, sizeof(b) - (size_t)n, " No reflection found: windowed at 50 ms.");
     else if (s_gwin[i] < 500)
         snprintf(b + n, sizeof(b) - (size_t)n, " Window %.1f ms%s: the speaker alone above %.0f Hz (dotted below).", (double)s_gwin[i],
-                 s_mw_v == 1 ? " (auto)" : "", (double)s_glo[i]);
+                 s_mw_v == 1 ? " (auto)" : s_mw_v == MW_CURSOR ? " (cursor)" : "", (double)s_glo[i]);
     info(b);
 }
 static void pick_newest_shown(void)
@@ -1105,8 +1124,8 @@ static void mscale_cb(lv_event_t *e) { (void)e; s_metc = !s_metc; keep("metc", s
 static void mwin_cb(lv_event_t *e)              /* the window: Room, Auto, 2, 5, 10 ms (every curve, again) */
 {
     (void)e;
-    s_mw_v = (s_mw_v + 1) % 5;
-    keep("mwin", s_mw_v);
+    s_mw_v = (s_mw_v + 1) % MW_N;
+    keep("mwin2", s_mw_v);
     for (int i = 0; i < MCURVES; i++) if (s_mused[i]) { apply_window(i); meas_resmooth(i); }
     if (s_msel >= 0 && s_mused[s_msel] && !s_mir) info_curve(s_msel);
     show_meas();
@@ -1210,8 +1229,11 @@ void ui_start(void)
     s_mir = kept("mir", 0) != 0;
     s_metc = kept("metc", 1) != 0;
     s_mz_v = kept("mzoom", 1);
-    s_mw_v = kept("mwin", 0);
-    if (s_mw_v < 0 || s_mw_v > 4) s_mw_v = 0;
+    s_mw_v = kept("mwin2", -1);
+    if (s_mw_v < 0) { s_mw_v = kept("mwin", 0); if (s_mw_v >= MW_CURSOR) s_mw_v++; }   /* (before Cursor came) */
+    if (s_mw_v < 0 || s_mw_v >= MW_N) s_mw_v = 0;
+    s_mcut = (float)kept("mcut", 500) / 100;
+    if (s_mcut < 0.3f || s_mcut > 500) s_mcut = 5;
     if (s_mz_v < 0 || s_mz_v > 3) s_mz_v = 1;
     if (s_mlev_v < 0 || s_mlev_v > 2) s_mlev_v = 1;
     if (s_mout_v < 0 || s_mout_v > 2) s_mout_v = 2;
@@ -1287,8 +1309,8 @@ void ui_start(void)
         lv_obj_set_style_pad_ver(s_read, 6, 0);
         lv_obj_set_style_radius(s_read, 6, 0);
         lv_obj_remove_flag(s_read, LV_OBJ_FLAG_CLICKABLE);
-        s_hint = kit_text(scr, GX + GW - 210, GY + GH - 22, &lv_font_montserrat_12, C_DIM, "Tap the graph for a readout");
-        lv_obj_set_width(s_hint, 200);
+        s_hint = kit_text(scr, GX + GW - 310, GY + GH - 22, &lv_font_montserrat_12, C_DIM, "Tap the graph for a readout");
+        lv_obj_set_width(s_hint, 300);
         lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_remove_flag(s_hint, LV_OBJ_FLAG_CLICKABLE);
         s_minfo = kit_text(scr, GX + 10, GY + 10, &lv_font_montserrat_16, C_TEXT,
