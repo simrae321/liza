@@ -11,6 +11,11 @@
  * Response opens a panel: Fast (125 ms), 250 ms, 500 ms, Slow (1 s), 2 s, 5 s, 10 s, or Average, which
  * counts every set the same for as long as it runs (its time on the button; Clear starts it again).
  *
+ * Show [Resp.][IR] switches the measurement's graph to its impulse response (the chosen curve): Zoom
+ * 5, 20, 100 or 500 ms from 1 ms before the arrival, on a dB scale (the energy-time curve, against the
+ * peak) or Linear. The line above gives the reverberation time (RT60) in octaves; tap a reflection for
+ * its time after the direct sound, its level and how much further it came.
+ *
  * Measure (the fourth view) plays a sweep through the output and records it with the microphone:
  *
  *   [Measure]  Level [-30][-20][-12]  Output [L][R][Both]  Smoothing [1/6 oct]  [Dist.]  Curves [1][2][3][4]
@@ -289,10 +294,14 @@ static bool s_mused[MCURVES], s_mvis[MCURVES];
 static int s_mno[MCURVES], s_mout[MCURVES], s_mlev[MCURVES], s_mcount, s_msel = -1;
 static int s_mlev_v = 1, s_mout_v = 2, s_msm_v = 4;
 static bool s_mdist = true;
+static bool s_mir, s_metc = true;               /* showing the impulse response; on a dB scale (energy-time) */
+static int s_mz_v = 1;                          /* its zoom: MZOOM[s_mz_v] ms */
+static const int MZOOM[4] = { 5, 20, 100, 500 };
 static const int MLEVELS[3] = { -30, -20, -12 };
 static const float MSMOOTH[6] = { 0, 1.0f / 48, 1.0f / 24, 1.0f / 12, 1.0f / 6, 1.0f / 3 };
 static const char *const MSMOOTH_N[6] = { "None", "1/48 oct", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct" };
 static lv_obj_t *s_mbtn, *s_mlb[3], *s_mob[3], *s_msmb, *s_mdb, *s_mcb[MCURVES], *s_minfo, *s_lh2, *s_lh3, *s_lnz;
+static lv_obj_t *s_mshow[2], *s_mzb, *s_mscb, *s_mctx[2], *s_tl[5];
 
 static void meas_resmooth(int i)
 {
@@ -325,9 +334,12 @@ static void meas_curve(const float *c, uint16_t col, int thick, bool dotted)
 }
 
 /* the measurement's graph: the grid, each curve shown (the chosen one last, with its harmonics), the marker */
+static void draw_ir(void);
+
 static void draw_meas(void)
 {
     if (!s_px) return;
+    if (s_mir) { draw_ir(); return; }
     meas_scale();
     draw_scale();
     const uint8_t *vl = freq_lines();
@@ -366,8 +378,104 @@ static void draw_meas(void)
     show_readout();
 }
 
+/* ---- the impulse response: from 1 ms before the arrival, over the zoom's span */
+static float ir_ms_at(int x) { return -1.0f + (float)x / (GW - 1) * (float)MZOOM[s_mz_v]; }
+static int ir_x_of(float ms) { return (int)lroundf((ms + 1.0f) / (float)MZOOM[s_mz_v] * (GW - 1)); }
+/* a column's samples: their lowest and highest (against the peak), and the loudest in dB */
+static void ir_col(const meas_result_t *m, float pk, int x, float *lo, float *hi, float *dbmax)
+{
+    const float spp = (float)MZOOM[s_mz_v] * (MEAS_RATE / 1000) / (GW - 1), p0 = (float)x * spp;
+    float a, b;
+    if (spp < 1) {                                  /* (closer than a sample a pixel: between samples) */
+        const int k = (int)p0;
+        const float f = p0 - (float)k, v = k + 1 < MEAS_IR_N ? m->ir[k] * (1 - f) + m->ir[k + 1] * f : 0;
+        a = b = v;
+    } else {
+        int k0 = (int)p0, k1 = (int)(p0 + spp);
+        if (k1 >= MEAS_IR_N) k1 = MEAS_IR_N - 1;
+        a = b = k0 < MEAS_IR_N ? m->ir[k0] : 0;
+        for (int k = k0 + 1; k <= k1; k++) { if (m->ir[k] < a) a = m->ir[k]; if (m->ir[k] > b) b = m->ir[k]; }
+    }
+    *lo = a / pk; *hi = b / pk;
+    const float mx = fmaxf(fabsf(*lo), fabsf(*hi));
+    *dbmax = mx > 1e-6f ? 20 * log10f(mx) : -120;
+}
+static float ir_peak(const meas_result_t *m)
+{
+    float pk = 1e-9f;
+    for (int k = 0; k < MEAS_IR_N; k++) if (fabsf(m->ir[k]) > pk) pk = fabsf(m->ir[k]);
+    return pk;
+}
+static int lin_y(float v) { float f = (1 - v) / 2; f = f < 0 ? 0 : f > 1 ? 1 : f; return (int)(f * (GH - 1)); }
+
+static void draw_ir(void)
+{
+    s_mtop = 0; s_mspan = 60;                       /* (the energy-time curve: dB against the peak) */
+    draw_scale();
+    const uint16_t bg = px(C_PANEL), line = px(C_LINE), zero = lv_color_to_u16(lv_color_mix(lv_color_hex(C_DIM), lv_color_hex(C_LINE), 90));
+    static uint8_t hl[GH], vl[GW];
+    memset(hl, 0, sizeof(hl));
+    memset(vl, 0, sizeof(vl));
+    if (s_metc) for (int db = 0; db >= -60; db -= 10) hl[my_of((float)db)] = 1;
+    else for (int i = 0; i <= 4; i++) hl[lin_y(1 - 0.5f * (float)i)] = 1;
+    static const float step[4] = { 1, 5, 20, 100 };
+    for (float t = 0; t < (float)MZOOM[s_mz_v]; t += step[s_mz_v]) { const int x = ir_x_of(t); if (x >= 0 && x < GW) vl[x] = t == 0 ? 2 : 1; }
+    for (int y = 0; y < GH; y++) {
+        uint16_t *p = s_px + y * GW;
+        const uint16_t rc = hl[y] ? line : bg;
+        for (int x = 0; x < GW; x++) p[x] = vl[x] == 2 ? zero : vl[x] ? line : rc;
+    }
+    lv_obj_add_flag(s_lh2, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_lh3, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_lnz, LV_OBJ_FLAG_HIDDEN);
+    const bool sel = s_msel >= 0 && s_mused[s_msel] && s_mvis[s_msel];
+    if (sel) {
+        const meas_result_t *m = s_m[s_msel];
+        const float pk = ir_peak(m);
+        const uint16_t col = px(MCOL[s_msel]);
+        int prev = -1;
+        for (int x = 0; x < GW; x++) {
+            float lo, hi, d;
+            ir_col(m, pk, x, &lo, &hi, &d);
+            if (s_metc) {                           /* the loudest in each column, joined */
+                const int y = my_of(d), q = prev < 0 ? y : prev;
+                rect(x, y < q ? y : q, x + 1, (y < q ? q : y) + 2, col);
+                prev = y;
+            } else {                                /* the samples' spread in each column, joined */
+                int y0 = lin_y(hi), y1 = lin_y(lo);
+                if (prev >= 0) { if (prev < y0) y0 = prev; if (prev > y1) y1 = prev; }
+                rect(x, y0, x + 1, y1 + 2, col);
+                prev = lin_y((lo + hi) / 2);
+            }
+        }
+    }
+    if (s_mark >= 0) {
+        const uint16_t pkc = px(C_TEXT);
+        for (int y = 0; y < GH; y += 6) rect(s_mark, y, s_mark + 1, y + 3, pkc);
+    }
+    lv_obj_invalidate(s_graph);
+    show_readout();
+}
+
+static bool ir_readout(void)                    /* time after the arrival, level, the extra distance */
+{
+    const bool sel = s_msel >= 0 && s_mused[s_msel] && s_mvis[s_msel];
+    if (!sel || s_mark < 0) { lv_obj_add_flag(s_read, LV_OBJ_FLAG_HIDDEN); return sel; }
+    const meas_result_t *m = s_m[s_msel];
+    float lo, hi, d;
+    ir_col(m, ir_peak(m), s_mark, &lo, &hi, &d);
+    const float t = ir_ms_at(s_mark);
+    char b[128];
+    if (fabsf(t) < 0.06f) snprintf(b, sizeof(b), "Arrival (%.1f ms after the sweep left)   %.1f dB", (double)m->delay_ms, (double)d);
+    else snprintf(b, sizeof(b), "%+.2f ms   %.1f dB   %s%.2f m %s", (double)t, (double)d, "", (double)fabsf(t * 0.343f),
+                  t > 0 ? "further" : "before");
+    if (strcmp(b, lv_label_get_text(s_read))) lv_label_set_text(s_read, b);
+    lv_obj_set_y(s_read, GY + 48);
+    place_readout();
+    return true;
+}
+
 static bool meas_readout(void)                  /* the readout for the chosen curve; whether there's a curve */
 {
+    if (s_mir) return ir_readout();
     const bool sel = s_msel >= 0 && s_mused[s_msel] && s_mvis[s_msel];
     if (!sel || s_mark < 0) { lv_obj_add_flag(s_read, LV_OBJ_FLAG_HIDDEN); return sel; }
     const meas_result_t *m = s_msm[s_msel];
@@ -414,6 +522,16 @@ static void graph_cb(lv_event_t *e)             /* a tap or a drag on the line o
             for (int i = s_mark - 8; i <= s_mark + 8; i++) if (i >= 0 && i < GW && s_ll[i] > s_ll[best]) best = i;
             if (s_ll[best] > s_ll[s_mark] + 3) s_mark = best;
         }
+        if (s_view == 3 && s_mir && s_msel >= 0 && s_mused[s_msel]) {   /* to the top of a reflection near it */
+            const meas_result_t *m = s_m[s_msel];
+            const float pk = ir_peak(m);
+            float lo, hi, d0, d, bd = -1000;
+            int best = s_mark;
+            ir_col(m, pk, s_mark, &lo, &hi, &d0);
+            for (int i = s_mark - 6; i <= s_mark + 6; i++)
+                if (i >= 0 && i < GW) { ir_col(m, pk, i, &lo, &hi, &d); if (d > bd) { bd = d; best = i; } }
+            if (bd > d0 + 3) s_mark = best;
+        }
     } else return;
     if (s_view == 3) draw_meas(); else draw_line();
 }
@@ -453,10 +571,22 @@ static int row_y(float hz)              /* a frequency's place on the spectrogra
 
 static void draw_scale(void)            /* the labels round the graph: dB and bands, or frequency and time */
 {
-    const bool sp = s_view == 1, ms = s_view == 3, ln = s_view == 2 || ms;   /* (the measurement: the line's frequencies) */
+    const bool sp = s_view == 1, ms = s_view == 3, ir = ms && s_mir, ln = s_view == 2 || (ms && !ir);   /* (the measurement: the line's frequencies) */
+    for (int i = 0; i < 5; i++) {               /* the impulse response's time along the bottom */
+        if (!ir) { lv_obj_add_flag(s_tl[i], LV_OBJ_FLAG_HIDDEN); continue; }
+        static const float step[4] = { 1, 5, 20, 100 };
+        const float t = step[s_mz_v] * (float)i;
+        char b[16];
+        snprintf(b, sizeof(b), i == 0 ? "0" : "%g ms", (double)t);
+        const int x = ir_x_of(t);
+        if (x > GW - 24) { lv_obj_add_flag(s_tl[i], LV_OBJ_FLAG_HIDDEN); continue; }   /* (past the end) */
+        lv_label_set_text(s_tl[i], b);
+        lv_obj_set_x(s_tl[i], GX + x - 30);
+        lv_obj_remove_flag(s_tl[i], LV_OBJ_FLAG_HIDDEN);
+    }
     for (int i = 0; i < 10; i++) { if (ln) lv_obj_remove_flag(s_line_lbl[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_line_lbl[i], LV_OBJ_FLAG_HIDDEN); }
-    for (int i = 0; i < 12; i++) if (s_band_lbl[i]) { if (sp || ln) lv_obj_add_flag(s_band_lbl[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_band_lbl[i], LV_OBJ_FLAG_HIDDEN); }
-    if (sp || ln) lv_obj_add_flag(s_hz, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_hz, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < 12; i++) if (s_band_lbl[i]) { if (sp || ln || ir) lv_obj_add_flag(s_band_lbl[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_band_lbl[i], LV_OBJ_FLAG_HIDDEN); }
+    if (sp || ln || ir) lv_obj_add_flag(s_hz, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(s_hz, LV_OBJ_FLAG_HIDDEN);
     for (int i = 0; i < 3; i++) { if (sp) lv_obj_remove_flag(s_time[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_time[i], LV_OBJ_FLAG_HIDDEN); }
     for (int k = 0; k < 12; k++) { if (sp) lv_obj_remove_flag(s_key[k], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_key[k], LV_OBJ_FLAG_HIDDEN); }
     if (sp) { lv_obj_remove_flag(s_key_lo, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_key_hi, LV_OBJ_FLAG_HIDDEN); }
@@ -477,6 +607,16 @@ static void draw_scale(void)            /* the labels round the graph: dB and ba
             if (fl[i] >= 1000) snprintf(b, sizeof(b), "%gk", (double)fl[i] / 1000); else snprintf(b, sizeof(b), "%g", (double)fl[i]);
             lv_label_set_text(s_db[i], b);
             lv_obj_set_y(s_db[i], GY + row_y(fl[i]) - 8);
+            lv_obj_remove_flag(s_db[i], LV_OBJ_FLAG_HIDDEN);
+        }
+        return;
+    }
+    if (ir && !s_metc) {                        /* the impulse response against its peak */
+        static const char *const lv[5] = { "1", "0.5", "0", "-0.5", "-1" };
+        for (int i = 0; i < 13; i++) {
+            if (i >= 5) { lv_obj_add_flag(s_db[i], LV_OBJ_FLAG_HIDDEN); continue; }
+            lv_label_set_text(s_db[i], lv[i]);
+            lv_obj_set_y(s_db[i], GY + lin_y(1 - 0.5f * (float)i) - 8);
             lv_obj_remove_flag(s_db[i], LV_OBJ_FLAG_HIDDEN);
         }
         return;
@@ -848,6 +988,20 @@ static void show_meas(void)
     for (int i = 0; i < 3; i++) lit(s_mob[i], i == s_mout_v);
     lv_label_set_text(lv_obj_get_child(s_msmb, 0), MSMOOTH_N[s_msm_v]);
     lit(s_mdb, s_mdist);
+    lit(s_mshow[0], !s_mir);
+    lit(s_mshow[1], s_mir);
+    char zb[16];
+    snprintf(zb, sizeof(zb), "%d ms", MZOOM[s_mz_v]);
+    lv_label_set_text(lv_obj_get_child(s_mzb, 0), zb);
+    lv_label_set_text(lv_obj_get_child(s_mscb, 0), s_metc ? "dB" : "Linear");
+    lv_obj_t *const resp_only[2] = { s_msmb, s_mdb }, *const ir_only[2] = { s_mzb, s_mscb };
+    for (int i = 0; i < 2; i++) {
+        if (s_mir) { lv_obj_add_flag(resp_only[i], LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(ir_only[i], LV_OBJ_FLAG_HIDDEN); }
+        else { lv_obj_remove_flag(resp_only[i], LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(ir_only[i], LV_OBJ_FLAG_HIDDEN); }
+    }
+    lv_obj_set_width(s_minfo, s_mir ? GW - 20 : GW - 240);   /* (the response's legend is at the top right) */
+    lv_label_set_text(s_mctx[0], s_mir ? "Zoom" : "Smoothing");
+    lv_label_set_text(s_mctx[1], s_mir ? "Scale" : "Harmonics");
     for (int i = 0; i < MCURVES; i++) chip_style(i);
     if (s_view == 3) draw_meas();
 }
@@ -859,6 +1013,19 @@ static void info_curve(int i)
 {
     char b[200];
     const meas_result_t *m = s_m[i];
+    if (s_mir) {                                /* the reverberation time, in octaves */
+        int n = snprintf(b, sizeof(b), "Curve %d, reverberation time RT60 (s):", s_mno[i]);
+        for (int k = 0; k < MEAS_RT_BANDS; k++) {
+            const float f = MEAS_RT_FC[k];
+            char fn[16];
+            if (f >= 1000) snprintf(fn, sizeof(fn), "%gk", (double)f / 1000); else snprintf(fn, sizeof(fn), "%g", (double)f);
+            if (m->rt[k] > 0) n += snprintf(b + n, sizeof(b) - (size_t)n, "%s %s%s %.2f", k ? "," : "", fn, k ? "" : " Hz", (double)m->rt[k]);
+            else n += snprintf(b + n, sizeof(b) - (size_t)n, "%s %s%s --", k ? "," : "", fn, k ? "" : " Hz");
+            if (n >= (int)sizeof(b)) break;
+        }
+        info(b);
+        return;
+    }
     snprintf(b, sizeof(b), "Curve %d: %s, %d dBFS. Arrival %.1f ms; %.0f dB above the noise.", s_mno[i],
              s_mout[i] == GEN_LEFT ? "left" : s_mout[i] == GEN_RIGHT ? "right" : "both", s_mlev[i], (double)m->delay_ms, (double)m->snr_db);
     info(b);
@@ -886,6 +1053,18 @@ static void msm_cb(lv_event_t *e)
     show_meas();
 }
 static void mdist_cb(lv_event_t *e) { (void)e; s_mdist = !s_mdist; keep("mdist", s_mdist); show_meas(); }
+static void mshow_cb(lv_event_t *e)
+{
+    const bool ir = lv_event_get_user_data(e) != NULL;
+    if (ir == s_mir) return;
+    s_mir = ir;
+    keep("mir", s_mir);
+    s_mark = -1;
+    if (s_msel >= 0 && s_mused[s_msel]) info_curve(s_msel);
+    show_meas();
+}
+static void mzoom_cb(lv_event_t *e) { (void)e; s_mz_v = (s_mz_v + 1) % 4; keep("mzoom", s_mz_v); s_mark = -1; show_meas(); }
+static void mscale_cb(lv_event_t *e) { (void)e; s_metc = !s_metc; keep("metc", s_metc); show_meas(); }
 static void mchip_cb(lv_event_t *e)
 {
     const int i = (int)(intptr_t)lv_event_get_user_data(e);
@@ -981,6 +1160,10 @@ void ui_start(void)
     s_mout_v = kept("mout", 2);
     s_msm_v = kept("msm", 4);
     s_mdist = kept("mdist", 1) != 0;
+    s_mir = kept("mir", 0) != 0;
+    s_metc = kept("metc", 1) != 0;
+    s_mz_v = kept("mzoom", 1);
+    if (s_mz_v < 0 || s_mz_v > 3) s_mz_v = 1;
     if (s_mlev_v < 0 || s_mlev_v > 2) s_mlev_v = 1;
     if (s_mout_v < 0 || s_mout_v > 2) s_mout_v = 2;
     if (s_msm_v < 0 || s_msm_v > 5) s_msm_v = 4;
@@ -1055,7 +1238,7 @@ void ui_start(void)
         lv_obj_set_style_pad_ver(s_read, 6, 0);
         lv_obj_set_style_radius(s_read, 6, 0);
         lv_obj_remove_flag(s_read, LV_OBJ_FLAG_CLICKABLE);
-        s_hint = kit_text(scr, GX + GW - 210, GY + 8, &lv_font_montserrat_12, C_DIM, "Tap the graph for a readout");
+        s_hint = kit_text(scr, GX + GW - 210, GY + GH - 22, &lv_font_montserrat_12, C_DIM, "Tap the graph for a readout");
         lv_obj_set_width(s_hint, 200);
         lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_remove_flag(s_hint, LV_OBJ_FLAG_CLICKABLE);
@@ -1075,6 +1258,12 @@ void ui_start(void)
         s_time[0] = kit_text(scr, GX, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "");
         s_time[1] = kit_text(scr, GX + GW / 2 - 14, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "");
         s_time[2] = kit_text(scr, GX + GW - 28, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "now");
+        for (int i = 0; i < 5; i++) {
+            s_tl[i] = kit_text(scr, GX, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "");
+            lv_obj_set_width(s_tl[i], 60);
+            lv_obj_set_style_text_align(s_tl[i], LV_TEXT_ALIGN_CENTER, 0);
+            lv_obj_add_flag(s_tl[i], LV_OBJ_FLAG_HIDDEN);
+        }
         s_key_lo = kit_text(scr, 630, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "");
         for (int k = 0; k < 12; k++) s_key[k] = kit_box(scr, 668 + k * 14, GY + GH + 8, 14, 12, C_BG);
         s_key_hi = kit_text(scr, 668 + 12 * 14 + 6, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "0 dB");
@@ -1094,19 +1283,24 @@ void ui_start(void)
         for (int i = 0; i < 3; i++) {
             char b[8];
             snprintf(b, sizeof(b), "%d", MLEVELS[i]);
-            s_mlb[i] = kit_button(m, 170 + i * 56, y, 52, h, b, mlev_cb, (void *)(intptr_t)i);
+            s_mlb[i] = kit_button(m, 170 + i * 50, y, 46, h, b, mlev_cb, (void *)(intptr_t)i);
         }
-        kit_text(m, 348, ly, &lv_font_montserrat_12, C_DIM, "Output");
+        kit_text(m, 328, ly, &lv_font_montserrat_12, C_DIM, "Output");
         static const char *const on[3] = { "L", "R", "Both" };
-        static const int ox[3] = { 348, 396, 444 }, ow[3] = { 44, 44, 60 };
+        static const int ox[3] = { 328, 372, 416 }, ow[3] = { 40, 40, 56 };
         for (int i = 0; i < 3; i++) s_mob[i] = kit_button(m, ox[i], y, ow[i], h, on[i], mout_cb, (void *)(intptr_t)i);
-        kit_text(m, 520, ly, &lv_font_montserrat_12, C_DIM, "Smoothing");
-        s_msmb = kit_button(m, 520, y, 100, h, "", msm_cb, NULL);
-        kit_text(m, 636, ly, &lv_font_montserrat_12, C_DIM, "Harmonics");
-        s_mdb = kit_button(m, 636, y, 84, h, "H2 H3", mdist_cb, NULL);
-        kit_text(m, 736, ly, &lv_font_montserrat_12, C_DIM, "Curves (hold to delete)");
+        kit_text(m, 486, ly, &lv_font_montserrat_12, C_DIM, "Show");
+        s_mshow[0] = kit_button(m, 486, y, 64, h, "Resp.", mshow_cb, NULL);
+        s_mshow[1] = kit_button(m, 554, y, 48, h, "IR", mshow_cb, (void *)1);
+        s_mctx[0] = kit_text(m, 616, ly, &lv_font_montserrat_12, C_DIM, "Smoothing");
+        s_msmb = kit_button(m, 616, y, 80, h, "", msm_cb, NULL);
+        s_mzb = kit_button(m, 616, y, 80, h, "", mzoom_cb, NULL);
+        s_mctx[1] = kit_text(m, 700, ly, &lv_font_montserrat_12, C_DIM, "Harmonics");
+        s_mdb = kit_button(m, 700, y, 64, h, "H2 H3", mdist_cb, NULL);
+        s_mscb = kit_button(m, 700, y, 64, h, "", mscale_cb, NULL);
+        kit_text(m, 776, ly, &lv_font_montserrat_12, C_DIM, "Curves (hold to delete)");
         for (int i = 0; i < MCURVES; i++) {
-            s_mcb[i] = kit_button(m, 736 + i * 68, y, 64, h, "-", NULL, NULL);
+            s_mcb[i] = kit_button(m, 776 + i * 58, y, 54, h, "-", NULL, NULL);
             lv_obj_add_event_cb(s_mcb[i], mchip_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
             lv_obj_add_event_cb(s_mcb[i], mchip_cb, LV_EVENT_LONG_PRESSED, (void *)(intptr_t)i);
         }
