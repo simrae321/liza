@@ -37,6 +37,8 @@ typedef struct {
     float resp[MEAS_PTS];                       /* dB */
     float h2[MEAS_PTS], h3[MEAS_PTS];           /* the 2nd and 3rd harmonics, dB, at the fundamental's frequency */
     float thd[MEAS_PTS];                        /* the 2nd to 5th together */
+    float noise[MEAS_PTS];                      /* the noise floor, as the 2nd harmonic would read it (where
+                                                 * H2 or H3 is near it, they are noise, not distortion) */
     float delay_ms;                             /* the arrival, from the sweep's start (with the system's own delay) */
     float snr_db;                               /* the impulse response's peak above its noise */
     float rec_peak;                             /* the recording's largest sample (1: clipped) */

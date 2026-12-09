@@ -11,6 +11,7 @@
 #include <math.h>
 #include "esp_log.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -36,10 +37,14 @@ void measure_feed(const float *x, int n, int rate)
     if (k > 0) { memcpy(s_rec + w, x, sizeof(float) * (size_t)k); s_rec_n = w + k; }
 }
 
-static void yield(void)
+static void yield(void)                     /* between FFT stages: a pause now and then (the screen's task is
+                                             * higher and takes its turns anyway; this lets the idle task run) */
 {
-    vTaskDelay(1);
-    if (s_pct < 98) s_pct++;
+    static int64_t last;
+    static int calls;
+    const int64_t now = esp_timer_get_time();
+    if (now - last > 200000) { vTaskDelay(1); last = esp_timer_get_time(); }
+    if (++calls % 3 == 0 && s_pct < 98) s_pct++;
 }
 
 static void finish(int st, const char *m)

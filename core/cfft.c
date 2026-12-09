@@ -43,9 +43,13 @@ void cfft_free(cfft_t *f)
     free(f);
 }
 
-void cfft_run(cfft_t *f, cpx_t *a, bool inverse, void (*yield)(void))
+const cpx_t *cfft_twiddles(const cfft_t *f) { return f->tw; }
+
+void cfft_run(cfft_t *f, cpx_t *a, bool inverse, void (*yield)(void)) { cfft_run_m(f, a, f->n, inverse, yield); }
+
+void cfft_run_m(cfft_t *f, cpx_t *a, int m, bool inverse, void (*yield)(void))
 {
-    const int n = f->n;
+    const int n = m;
     for (int i = 1, j = 0; i < n; i++) {            /* bit reversal */
         int bit = n >> 1;
         for (; j & bit; bit >>= 1) j ^= bit;
@@ -54,7 +58,7 @@ void cfft_run(cfft_t *f, cpx_t *a, bool inverse, void (*yield)(void))
     }
     const float sg = inverse ? -1.0f : 1.0f;
     for (int len = 2; len <= n; len <<= 1) {
-        const int half = len >> 1, step = n / len;
+        const int half = len >> 1, step = f->n / len;
         for (int i = 0; i < n; i += len) {
             for (int k = 0; k < half; k++) {
                 const float wr = f->tw[k * step].re, wi = sg * f->tw[k * step].im;
