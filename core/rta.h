@@ -17,7 +17,14 @@
 
 extern const float RTA_FC[RTA_BANDS];   /* 20, 25, 31.5 ... 20000 */
 
-enum { RTA_FAST, RTA_SLOW };            /* time constants 125 ms and 1 s, as a sound level meter's */
+/* The response: how the levels are smoothed (on power, for the bars, the line and the total). An
+ * exponential average with a time constant (Fast 125 ms and Slow 1 s, as a sound level meter's, and
+ * others), or RTA_AVG: a true average of every set since it started, each counting the same, for as
+ * long as it runs (Clear, a new response, weighting or FFT size start it again). */
+#define RTA_RESPONSES 8
+extern const float RTA_TAU[RTA_RESPONSES];      /* seconds: 0.125, 0.25, 0.5, 1, 2, 5, 10; 0 for the average */
+enum { RTA_FAST = 0, RTA_SLOW = 3, RTA_AVG = 7 };
+float rta_avg_secs(void);               /* how much sound the average holds so far (RTA_AVG), seconds */
 enum { RTA_FLAT, RTA_A, RTA_C };
 
 typedef struct {

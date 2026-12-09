@@ -21,7 +21,11 @@ Three views, chosen at the top: **Bars**, **Line** and **Spectrogram**.
   fall on one row it shows the loudest, so a tone stays a sharp line. Weighting, Freeze and Range
   apply to it; Response and Peaks don't (it isn't smoothed).
 - **The total level** (all the bands together) at the top right.
-- **Response:** Fast (125 ms) or Slow (1 s), as on a sound level meter.
+- **Response:** how the levels are smoothed. The button opens a choice of time constants: Fast
+  (125 ms), 250 ms, 500 ms, Slow (1 s), 2 s, 5 s or 10 s, as on a sound level meter; or **Average**,
+  a true average with every set counting the same, for as long as it runs. Its running time shows
+  on the button ("Avg 1:23"), and Clear (or a new weighting or FFT size) starts it again. Useful with
+  pink noise: the longer it runs, the steadier the curve.
 - **Weighting:** Flat, A or C (IEC 61672).
 - **Peaks** on or off, **Clear** them, **Freeze** the display, and the **Range**: 60, 90 or 120 dB.
 - **Analysis** (bottom right) opens a panel for the FFT's size and how often a new set is worked out:
@@ -75,7 +79,7 @@ ESP-IDF 5.5.5:
     cc -O2 -Wall -I../core rta_test.c ../core/rta.c ../core/fft.c ../core/pcm.c -lm -o rta_test && ./rta_test
 
 Sines at band centres read 0 dB in their band; pink noise is flat (within 1.6 dB); white noise rises
-3 dB an octave; A and C weighting; Fast and Slow; the peak hold; 44.1 kHz; the spectrogram's rows;
+3 dB an octave; A and C weighting; Fast and Slow; the average (and Clear); the peak hold; 44.1 kHz; the spectrogram's rows;
 the line (a tone's level at its point, nothing an octave away); each FFT size and hop; PCM formats.
 
     cc -O2 -Wall -I../core gen_test.c ../core/gen.c ../core/rta.c ../core/fft.c -lm -o gen_test && ./gen_test

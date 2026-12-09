@@ -189,8 +189,16 @@ void rta_feed(const float *x, int n)
     s_wr = w + (unsigned)n;
 }
 
-void rta_settings(int response, int weighting) { s_resp = response; s_weight = weighting; }
+const float RTA_TAU[RTA_RESPONSES] = { 0.125f, 0.25f, 0.5f, 1.0f, 2.0f, 5.0f, 10.0f, 0.0f };
+static volatile unsigned s_navg;                 /* sets in the average */
+
+void rta_settings(int response, int weighting)
+{
+    s_resp = response >= 0 && response < RTA_RESPONSES ? response : RTA_FAST;
+    s_weight = weighting;
+}
 void rta_hold_clear(void) { s_clear = true; }
+float rta_avg_secs(void) { return s_rate && s_resp == RTA_AVG ? (float)s_navg * (float)rta_hop() / (float)s_rate : 0; }
 
 static float db(float p) { return p > 1e-12f ? 10 * log10f(p) : RTA_FLOOR; }
 
@@ -210,18 +218,22 @@ bool rta_step(void)
     for (int i = 0; i < n; i++) s_x[i] = s_ring[(end - (unsigned)n + (unsigned)i) % RING] * s_win[i];
     fft_power(s_fft, s_x, s_pow);
     const float dt = (float)hop / (float)s_rate;
-    const float a = 1 - expf(-dt / (s_resp == RTA_SLOW ? 1.0f : 0.125f));
-    static int last_weight = -1;                         /* a new weighting: the old levels and peaks don't count */
+    static int last_weight = -1, last_resp = -1;         /* a new weighting: the old levels and peaks don't count */
     if (s_weight != last_weight) {
         last_weight = s_weight; s_clear = true;
         for (int b = 0; b < RTA_BANDS; b++) s_smooth[b] = 0;
         for (int i = 0; i < RTA_LINE_PTS; i++) s_lsm[i] = 0;
     }
+    if (s_resp != last_resp) { last_resp = s_resp; s_navg = 0; }   /* (a new response: the average starts again) */
     if (s_clear) {
         s_clear = false;
+        s_navg = 0;
         for (int b = 0; b < RTA_BANDS; b++) { s_pk[b] = RTA_FLOOR; s_pk_age[b] = 0; }
         for (int i = 0; i < RTA_LINE_PTS; i++) { s_lpk[i] = RTA_FLOOR; s_lpk_age[i] = 0; }
     }
+    float a;                                             /* this set's share of the smoothed levels */
+    if (s_resp == RTA_AVG) a = 1.0f / (float)(++s_navg);   /* (the first set: all of it) */
+    else a = 1 - expf(-dt / RTA_TAU[s_resp]);
     rta_view_t v;
     double total = 0;
     for (int b = 0; b < RTA_BANDS; b++) {
