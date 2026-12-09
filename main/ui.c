@@ -6,10 +6,14 @@
  *      |  31 bars, one a third of an octave, 20 Hz to 20 kHz, with a peak mark each  |
  *  -90 |__|__|__|__|___________________________________________________________________|
  *        20 31.5   63  125  250  500   1k   2k   4k   8k  16k
- *   Response [Fast][Slow]  Weighting [Flat][A][C]  [Peaks][Clear]  [Freeze]  Range [60][90][120]  Analysis [16k, 23/s]
+ *   Response [Fast][Slow]  Weighting [Flat][A][C]  [Peaks][Clear]  [Freeze]  Range [60][90][120]  Analysis [16k, 23/s]  Signal [Off]
  *
  * Analysis opens a panel for the FFT's size (4096, 8192, 16384) and how often a new set is worked out
  * (every 2048, 1024, 512 or 256 samples), with the load on the analysis's core.
+ *
+ * Signal opens the generator's panel: Play/Stop, pink or white noise or a sine (at the 1/3-octave
+ * centres, 20 Hz to 20 kHz), the level (-40 to -6 dBFS; noise -12 at most), and left, right or both.
+ * It always starts stopped; the rest is kept.
  *
  * The line: the FFT's detail, a point a pixel across (RTA_LINE_PTS), 20 Hz to 20 kHz on a log scale,
  * shaded underneath, with its peak hold as a thin white line. Tap the graph for a marker and a readout
@@ -32,6 +36,8 @@
 #include "rta.h"
 #include "mic.h"
 #include "analyser.h"
+#include "audio_out.h"
+#include "gen.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -403,7 +409,7 @@ static void show_analysis(void)
 {
     const int rate = g_rta_rate > 0 ? g_rta_rate : 48000;
     char b[96];
-    snprintf(b, sizeof(b), "FFT %dk, %.0f a second", s_n_v / 1024, (double)rate / s_hop_v);
+    snprintf(b, sizeof(b), "%dk, %.0f/s", s_n_v / 1024, (double)rate / s_hop_v);
     lv_label_set_text(lv_obj_get_child(s_an, 0), b);
     for (int i = 0; i < 3; i++) lit(s_dn[i], SIZES[i] == s_n_v);
     for (int i = 0; i < 4; i++) {
@@ -478,6 +484,121 @@ static void make_dialog(lv_obj_t *scr)
     lv_obj_set_width(t, 632);
     kit_button(p, 680 - 24 - 120, 400 - 24 - 50, 120, 50, "Done", done_cb, NULL);
     lv_obj_add_flag(s_dlg, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* the generator's panel */
+static gen_cfg_t s_g;                       /* as set here (s_g.on starts false) */
+static int s_gfi = 17;                      /* the sine's frequency: RTA_FC[s_gfi] (1 kHz) */
+static lv_obj_t *s_sig, *s_gdlg, *s_gplay, *s_gk[3], *s_gf[4], *s_gfreq, *s_gl[5], *s_go[3], *s_gnote;
+static const int GLEVELS[5] = { -40, -30, -20, -12, -6 };
+
+static void fmt_hz(float hz, char *b, size_t n)
+{
+    if (hz >= 1000) snprintf(b, n, "%gk", (double)hz / 1000); else snprintf(b, n, "%g", (double)hz);
+}
+static void show_gen(void)
+{
+    char b[48], f[16];
+    fmt_hz(RTA_FC[s_gfi], f, sizeof(f));
+    if (!s_g.on) snprintf(b, sizeof(b), "Off");
+    else if (s_g.kind == GEN_SINE) snprintf(b, sizeof(b), "%s %.0f", f, (double)s_g.db);
+    else snprintf(b, sizeof(b), "%s %.0f", s_g.kind == GEN_PINK ? "Pink" : "White", (double)s_g.db);
+    lv_label_set_text(lv_obj_get_child(s_sig, 0), b);
+    lit(s_sig, s_g.on);
+    lit(s_gplay, s_g.on);
+    lv_label_set_text(lv_obj_get_child(s_gplay, 0), s_g.on ? "Stop" : "Play");
+    for (int i = 0; i < 3; i++) lit(s_gk[i], s_g.kind == i);
+    const bool sine = s_g.kind == GEN_SINE;
+    for (int i = 0; i < 4; i++) lv_obj_set_style_opa(s_gf[i], sine ? LV_OPA_COVER : LV_OPA_30, 0);
+    const float hz = RTA_FC[s_gfi];
+    if (hz >= 1000) snprintf(b, sizeof(b), "%g kHz", (double)hz / 1000); else snprintf(b, sizeof(b), "%g Hz", (double)hz);
+    lv_label_set_text(s_gfreq, b);
+    lv_obj_set_style_opa(s_gfreq, sine ? LV_OPA_COVER : LV_OPA_30, 0);
+    for (int i = 0; i < 5; i++) {
+        lit(s_gl[i], (int)s_g.db == GLEVELS[i]);
+        lv_obj_set_style_opa(s_gl[i], sine || GLEVELS[i] <= GEN_NOISE_MAX_DB ? LV_OPA_COVER : LV_OPA_30, 0);
+    }
+    for (int i = 0; i < 3; i++) lit(s_go[i], s_g.out == i + 1);
+}
+static void gen_apply(void)
+{
+    s_g.hz = RTA_FC[s_gfi];
+    if (s_g.kind != GEN_SINE && s_g.db > GEN_NOISE_MAX_DB) s_g.db = GEN_NOISE_MAX_DB;
+    gen_set(&s_g);
+    keep("gkind", s_g.kind); keep("gfi", s_gfi); keep("gdb", (int)s_g.db); keep("gout", s_g.out);
+    show_gen();
+}
+static void gplay_cb(lv_event_t *e) { (void)e; s_g.on = !s_g.on; gen_apply(); }
+static void gk_cb(lv_event_t *e) { s_g.kind = (int)(intptr_t)lv_event_get_user_data(e); gen_apply(); }
+static void gf_cb(lv_event_t *e)
+{
+    if (s_g.kind != GEN_SINE) return;
+    static const int d[4] = { -3, -1, 1, 3 };
+    s_gfi += d[(int)(intptr_t)lv_event_get_user_data(e)];
+    s_gfi = s_gfi < 0 ? 0 : s_gfi >= RTA_BANDS ? RTA_BANDS - 1 : s_gfi;
+    gen_apply();
+}
+static void gl_cb(lv_event_t *e)
+{
+    const int lv = GLEVELS[(int)(intptr_t)lv_event_get_user_data(e)];
+    if (s_g.kind != GEN_SINE && lv > GEN_NOISE_MAX_DB) return;
+    s_g.db = (float)lv;
+    gen_apply();
+}
+static void go_cb(lv_event_t *e) { s_g.out = (int)(intptr_t)lv_event_get_user_data(e) + 1; gen_apply(); }
+static void sig_cb(lv_event_t *e)
+{
+    (void)e;
+    char b[160];
+    snprintf(b, sizeof(b), "Out: the speaker connector and the DAC on the header (%s). "
+             "Start quiet: a loud tone (a high one most of all) can damage a speaker.", audio_out_dac_name());
+    lv_label_set_text(s_gnote, b);
+    show_gen();
+    lv_obj_remove_flag(s_gdlg, LV_OBJ_FLAG_HIDDEN);
+}
+static void gdone_cb(lv_event_t *e) { (void)e; lv_obj_add_flag(s_gdlg, LV_OBJ_FLAG_HIDDEN); }
+static void make_gen_dialog(lv_obj_t *scr)
+{
+    s_g = (gen_cfg_t){ false, kept("gkind", GEN_PINK), 1000, (float)kept("gdb", -30), kept("gout", GEN_BOTH) };
+    s_gfi = kept("gfi", 17);
+    if (s_g.kind < 0 || s_g.kind >= GEN_KINDS) s_g.kind = GEN_PINK;
+    if (s_gfi < 0 || s_gfi >= RTA_BANDS) s_gfi = 17;
+    if (s_g.db < -40 || s_g.db > -6) s_g.db = -30;
+    if (s_g.out < GEN_LEFT || s_g.out > GEN_BOTH) s_g.out = GEN_BOTH;
+    s_gdlg = kit_box(scr, 0, 0, 1024, 600, C_BG);
+    lv_obj_set_style_bg_opa(s_gdlg, LV_OPA_70, 0);
+    lv_obj_add_flag(s_gdlg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *p = kit_box(s_gdlg, 172, 80, 680, 420, C_PANEL);
+    lv_obj_set_style_radius(p, 12, 0);
+    lv_obj_set_style_border_width(p, 1, 0);
+    lv_obj_set_style_border_color(p, lv_color_hex(C_LINE), 0);
+    kit_text(p, 24, 18, &lv_font_montserrat_22, C_TEXT, "Signal");
+    s_gplay = kit_button(p, 680 - 24 - 140, 14, 140, 50, "Play", gplay_cb, NULL);
+    static const char *const kn[3] = { "Pink", "White", "Sine" };
+    kit_text(p, 24, 96, &lv_font_montserrat_16, C_DIM, "Signal");
+    for (int i = 0; i < 3; i++) s_gk[i] = kit_button(p, 180 + i * 104, 84, 98, 46, kn[i], gk_cb, (void *)(intptr_t)i);
+    kit_text(p, 24, 168, &lv_font_montserrat_16, C_DIM, "Frequency");
+    static const char *const fn[4] = { "-oct", "-1/3", "+1/3", "+oct" };
+    static const int fx[4] = { 180, 256, 476, 552 };
+    for (int i = 0; i < 4; i++) s_gf[i] = kit_button(p, fx[i], 156, 72, 46, fn[i], gf_cb, (void *)(intptr_t)i);
+    s_gfreq = kit_text(p, 332, 166, &lv_font_montserrat_22, C_TEXT, "");
+    lv_obj_set_width(s_gfreq, 140);
+    lv_obj_set_style_text_align(s_gfreq, LV_TEXT_ALIGN_CENTER, 0);
+    kit_text(p, 24, 240, &lv_font_montserrat_16, C_DIM, "Level (dBFS)");
+    for (int i = 0; i < 5; i++) {
+        char b[8];
+        snprintf(b, sizeof(b), "%d", GLEVELS[i]);
+        s_gl[i] = kit_button(p, 180 + i * 84, 228, 78, 46, b, gl_cb, (void *)(intptr_t)i);
+    }
+    kit_text(p, 24, 312, &lv_font_montserrat_16, C_DIM, "Output");
+    static const char *const on[3] = { "Left", "Right", "Both" };
+    for (int i = 0; i < 3; i++) s_go[i] = kit_button(p, 180 + i * 104, 300, 98, 46, on[i], go_cb, (void *)(intptr_t)i);
+    s_gnote = kit_text(p, 24, 362, &lv_font_montserrat_12, C_DIM, "");
+    lv_obj_set_width(s_gnote, 480);
+    kit_button(p, 680 - 24 - 120, 420 - 24 - 50, 120, 50, "Done", gdone_cb, NULL);
+    lv_obj_add_flag(s_gdlg, LV_OBJ_FLAG_HIDDEN);
+    s_g.hz = RTA_FC[s_gfi];
+    gen_set(&s_g);                              /* (stopped) */
 }
 
 static void tick_cb(lv_timer_t *t)
@@ -623,10 +744,14 @@ void ui_start(void)
         s_range[i] = kit_button(scr, 598 + i * 56, y, 52, h, b, range_cb, (void *)(intptr_t)i);
     }
     kit_text(scr, 780, ly, &lv_font_montserrat_12, C_DIM, "Analysis");
-    s_an = kit_button(scr, 780, y, 228, h, "", an_cb, NULL);
+    s_an = kit_button(scr, 780, y, 112, h, "", an_cb, NULL);
+    kit_text(scr, 900, ly, &lv_font_montserrat_12, C_DIM, "Signal");
+    s_sig = kit_button(scr, 900, y, 108, h, "Off", sig_cb, NULL);
     make_dialog(scr);
+    make_gen_dialog(scr);
     show_settings();
     show_analysis();
+    show_gen();
     if (s_view == 1) clear_spec(); else if (s_view != 2) draw_graph(NULL, NULL);
     lv_timer_create(tick_cb, 30, NULL);
 }

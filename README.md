@@ -32,6 +32,13 @@ Three views, chosen at the top: **Bars**, **Line** and **Spectrogram**.
     More makes the line and bars move more smoothly and the spectrogram scroll faster, for more work.
   - It shows the analysis's load on its core, measured, with the expected figure. Pairs expected over
     about half a core are greyed out (16384 can go to 47 a second, 8192 to 94, 4096 to 188).
+- **Signal** (bottom right) opens the signal generator: **Play/Stop**; **pink noise**, **white noise**
+  or a **sine** (at the 1/3-octave centres from 20 Hz to 20 kHz, a third or an octave at a time);
+  the **level**, −40 to −6 dBFS (as the analyser reads it: noise has the RMS of a sine at that level,
+  and is held at −12 at most so its peaks don't clip); and **Left**, **Right** or **Both**.
+  It plays to the 7B's speaker connector (mono) and to a DAC on the P3 header (a PCM5102A, or an
+  IQaudio DAC+ found on I2C), as in Humble. Changes fade over 20 ms, so nothing clicks. It always
+  starts stopped. Start quiet: a loud tone, a high one most of all, can damage a speaker.
 - The microphone's name, rate and bits; "No microphone" when there's none. Plug it in at any time.
 - The settings are kept for next time.
 
@@ -48,6 +55,7 @@ so it has that core to itself); it reports its share of the core in the log once
 
 ## The parts
 - `core/fft.c`: a real FFT in single precision (n real samples as n/2 complex ones).
+- `core/gen.c`: the signal generator. `main/audio_out.c`: the sound output (from Humble).
 - `core/rta.c`: the bands, the line, the spectrogram's columns, weighting, smoothing and peak hold, fed by the microphone and read by the
   screen without locks.
 - `core/pcm.c`: a microphone's PCM (16, 24 or 32-bit, any channels) to mono float.
@@ -69,6 +77,11 @@ ESP-IDF 5.5.5:
 Sines at band centres read 0 dB in their band; pink noise is flat (within 1.6 dB); white noise rises
 3 dB an octave; A and C weighting; Fast and Slow; the peak hold; 44.1 kHz; the spectrogram's rows;
 the line (a tone's level at its point, nothing an octave away); each FFT size and hop; PCM formats.
+
+    cc -O2 -Wall -I../core gen_test.c ../core/gen.c ../core/rta.c ../core/fft.c -lm -o gen_test && ./gen_test
+
+The generator: pink noise and a sine read their set level on the analyser; left only is left only;
+switching on fades in; noise is held at −12 dBFS.
 
 ## The plan
 1. **Bars** (done).
