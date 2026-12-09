@@ -27,7 +27,7 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
   the response is 1% distortion. It's Farina's method, as in Music Only's room measurement.
   - **Measure** starts one (it stops the Signal generator first); keep quiet for about 4 seconds.
     The button shows its progress, then a second or two of working out.
-  - **Level** −30, −20 or −12 dBFS, and **Output** left, right or both.
+  - **Output** left, right or both.
   - **Show: Resp. or IR.** The frequency response, or the chosen curve's **impulse response**: the
     direct sound, then each reflection as a spike (every millisecond later is about 34 cm further).
     - **Zoom:** 5, 20, 100 or 500 ms from 1 ms before the arrival (tap to step through). At 5-20 ms:
@@ -59,8 +59,18 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
   - **H2 H3** shows or hides the harmonics of the curve chosen, with the **noise floor** (grey,
     dotted) as the 2nd harmonic would read it. Where H2 or H3 runs along it, that part is room noise,
     not distortion (measure louder to lift the sweep above it); the readout marks such a figure "<".
-  - **Curves:** up to four are kept (until a restart; a fifth replaces the oldest), each in its own
-    colour. Tap one to show it and choose it, tap the chosen one to hide it, hold one to delete it.
+  - **Curves:** up to four on the screen (a fifth replaces the oldest), each in its own colour. Tap
+    one to show it and choose it, tap the chosen one to hide it. **Hold one** for its details:
+    - **Name, Speaker, Microphone, Notes** (an on-screen keyboard comes up). The speaker and microphone
+      are remembered for the next measurement.
+    - **Save** puts it on the SD card, in a folder `liza`, as three files named after it: `NAME.lzm`
+      (Liza's own: everything, to load again), `NAME.txt` (the frequency response as text, which REW
+      and spreadsheets import) and `NAME_ir.wav` (the impulse response, 48 kHz 32-bit float, which REW
+      imports too). Saving under a name already there replaces it.
+    - **Remove** takes it off the screen (tap twice); a saved copy stays on the card.
+  - **Files** lists the measurements saved on the card (name, speaker, notes): choose one and **Load**
+    it as a curve (with its details), or **Delete** it from the card (tap twice).
+  - **Level** −30, −20 or −12 dBFS (tap to step through).
   - The line at the top: the curve's output and level, the **arrival** (from the sweep leaving to it
     arriving, including the board's own few milliseconds), and how far the sweep was above the noise.
     It warns if the microphone clipped, or if the sweep was too quiet to use.
@@ -109,6 +119,8 @@ so it has that core to itself); it reports its share of the core in the log once
 - `core/fft.c`: a real FFT in single precision (n real samples as n/2 complex ones).
 - `core/meas.c`: the sweep, its deconvolution, the response and harmonics; `core/cfft.c`: a complex
   FFT for it. `main/measure.c`: a measurement on the board (plays, records, analyses).
+- `core/mfile.c`: measurement files (save, load, list, the text and WAV exports). `main/sd.c`: the SD
+  card (from Humble), mounted only while it's used.
 - `core/gen.c`: the signal generator. `main/audio_out.c`: the sound output (from Humble).
 - `core/rta.c`: the bands, the line, the spectrogram's columns, weighting, smoothing and peak hold, fed by the microphone and read by the
   screen without locks.
@@ -144,6 +156,11 @@ harmonic): its arrival, its response within 0.25 dB, H2 and H3 within 1 dB, the 
 below; a clean system shows no harmonics and its impulse response is a clean spike; silence is too
 quiet; the reverberation time of a synthetic room (0.5 s, then 0.25 s); gating (a speaker with a
 reflection 3 ms later: found at 2.98 ms; the room's 10 dB ripple gone from the gated curve); smoothing.
+
+    cc -O2 -Wall -I../core mfile_test.c ../core/mfile.c -lm -o mfile_test && ./mfile_test
+
+The measurement files: saved and loaded back exactly; the text (one line a point) and the WAV; safe
+names; the list, sorted; removing one takes its three files; a file that isn't one is refused.
 
 ## The plan
 1. **Bars** (done).
