@@ -28,5 +28,6 @@ test/rta_test
 test/gen_test
 test/meas_test
 test/mfile_test
+test/ptest_test
 tools/*.csv
 test/*.csv

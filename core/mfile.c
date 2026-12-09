@@ -150,7 +150,9 @@ void mfile_safe_name(const char *name, char *out, int n)
 
 static int cmp(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
 
-int mfile_list(const char *dir, char names[][MFILE_TEXT], int max)
+int mfile_list(const char *dir, char names[][MFILE_TEXT], int max) { return mfile_list_ext(dir, ".lzm", names, max); }
+
+int mfile_list_ext(const char *dir, const char *ext, char names[][MFILE_TEXT], int max)
 {
     DIR *d = opendir(dir);
     if (!d) return 0;
@@ -158,7 +160,7 @@ int mfile_list(const char *dir, char names[][MFILE_TEXT], int max)
     struct dirent *e;
     while ((e = readdir(d)) && n < max) {
         const size_t l = strlen(e->d_name);
-        if (l > 4 && l - 4 < MFILE_TEXT && !strcasecmp(e->d_name + l - 4, ".lzm")) {
+        if (l > 4 && l - 4 < MFILE_TEXT && !strcasecmp(e->d_name + l - 4, ext)) {
             memcpy(names[n], e->d_name, l - 4);
             names[n][l - 4] = 0;
             n++;

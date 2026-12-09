@@ -33,5 +33,6 @@ void mfile_safe_name(const char *name, char *out, int n);
 
 /* the .lzm files in a folder, sorted by name: n found (at most max), their names without .lzm */
 int mfile_list(const char *dir, char names[][MFILE_TEXT], int max);
+int mfile_list_ext(const char *dir, const char *ext, char names[][MFILE_TEXT], int max);   /* (ext: ".lzt", 4 letters) */
 /* the three files of one name in a folder, removed */
 bool mfile_remove(const char *dir, const char *name);
