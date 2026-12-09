@@ -94,7 +94,13 @@ static void irfft(cfft_t *f, cpx_t *z, int n, void (*yield)(void))
 
 /* the power spectrum (SPEC_N/2 bins) of len samples of the impulse response from 'start' (taken
  * round the end, as the deconvolution is circular), faded in over fin and out over its last quarter */
+static void window_spec_n(cfft_t *f, cpx_t *z, float *pw, const float *ir, int n, int start, int len, int fin, void (*yield)(void));
 static void window_spec(cfft_t *f, cpx_t *z, float *pw, const float *ir, int start, int len, int fin, void (*yield)(void))
+{
+    window_spec_n(f, z, pw, ir, MEAS_N, start, len, fin, yield);
+}
+/* (from n samples, taken round the end) */
+static void window_spec_n(cfft_t *f, cpx_t *z, float *pw, const float *ir, int n, int start, int len, int fin, void (*yield)(void))
 {
     float *x = (float *)z;
     memset(z, 0, sizeof(cpx_t) * (SPEC_N / 2 + 1));
@@ -103,7 +109,7 @@ static void window_spec(cfft_t *f, cpx_t *z, float *pw, const float *ir, int sta
         float w = 1;
         if (i < fin) w = 0.5f - 0.5f * cosf((float)M_PI * (float)i / (float)fin);
         if (i > len - fout) w = 0.5f - 0.5f * cosf((float)M_PI * (float)(len - i) / (float)fout);
-        x[i] = ir[((start + i) % MEAS_N + MEAS_N) % MEAS_N] * w;
+        x[i] = ir[((start + i) % n + n) % n] * w;
     }
     rfft(f, z, SPEC_N, yield);
     for (int k = 0; k < SPEC_N / 2; k++) pw[k] = z[k].re * z[k].re + z[k].im * z[k].im;
@@ -286,6 +292,37 @@ void meas_rt(const float *ir, int n, float *rt)
         if (slope < -1) rt[b] = (float)(-60.0 / slope);
     }
     BIG_FREE(e);
+}
+
+float meas_gate(const float *ir, float win_ms, float *resp)
+{
+    const int len = MEAS_IR_PRE + (int)lroundf(win_ms * (MEAS_RATE / 1000));
+    if (len > MEAS_IR_N) return meas_gate(ir, (float)(MEAS_IR_N - MEAS_IR_PRE) / (MEAS_RATE / 1000), resp);
+    cfft_t *S = cfft_new(SPEC_N);
+    cpx_t *z = BIG_ALLOC(sizeof(cpx_t) * (SPEC_N / 2 + 1));
+    float *pw = BIG_ALLOC(sizeof(float) * SPEC_N / 2);
+    float lo = -1;
+    if (S && z && pw) {
+        window_spec_n(S, z, pw, ir, MEAS_IR_N, 0, len, MEAS_IR_PRE, NULL);
+        for (int i = 0; i < MEAS_PTS; i++) resp[i] = db(power_at(pw, MEAS_HZ(i)));
+        lo = 1000.0f / win_ms;
+    }
+    cfft_free(S);
+    BIG_FREE(z);
+    BIG_FREE(pw);
+    return lo;
+}
+
+float meas_first_reflection(const float *ir)
+{
+    /* the direct sound's own tail is smooth (a woofer's ringing); a reflection is a sharp copy of the
+     * direct sound. So: the difference from sample to sample (the high frequencies), and the first
+     * place from 1 ms after the peak where it comes within 20 dB of its value at the peak. */
+    float pk = 0;
+    for (int i = MEAS_IR_PRE - 4; i <= MEAS_IR_PRE + 4; i++) { const float d = fabsf(ir[i] - ir[i - 1]); if (d > pk) pk = d; }
+    const int from = MEAS_IR_PRE + MEAS_RATE / 1000, to = MEAS_IR_PRE + MEAS_RATE / 20;   /* 1 to 50 ms */
+    for (int i = from; i < to; i++) if (fabsf(ir[i] - ir[i - 1]) > 0.1f * pk) return (float)(i - MEAS_IR_PRE) * 1000.0f / MEAS_RATE;
+    return 0;
 }
 
 void meas_smooth(const float *in, float *out, float oct)

@@ -40,7 +40,18 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
       room too quiet against its noise). The bass bands vary more from one measurement to the next.
     - **Tap a reflection** (a tap snaps to the nearest spike) for its time after the direct sound,
       its level, and how much further it came.
-    - The response is worked out from all 500 ms of it (so in a room, the room's first half second).
+    - The response is worked out from the part shaded (with a Window: all 500 ms otherwise).
+  - **Window** (gating): which part of the impulse response the frequency response comes from.
+    - **Room:** all 500 ms, so the room's reflections and its first half second are in it.
+    - **Auto:** up to a quarter of a millisecond before the first reflection (the first sharp copy of
+      the direct sound within 20 dB of it, from 1 to 50 ms): the speaker alone, as if outdoors.
+    - **2, 5 or 10 ms:** fixed.
+    - A window of T ms only holds the speaker's response down to about 1000 / T Hz (4 ms: 250 Hz).
+      Below that the curve is dotted, and the line at the top says where. So: a gated curve for the
+      midrange and treble, the room's for the bass. It applies to every curve kept (no need to
+      measure again), and the impulse view shades the part used. The harmonics stay as they were.
+    - For a gated measurement: the speaker at ear height, the microphone about a metre in front, both
+      as far from walls and the floor as you can.
   - **Smoothing:** none, 1/48, 1/24, 1/12, 1/6 or 1/3 octave (tap to step through).
   - **H2 H3** shows or hides the harmonics of the curve chosen, with the **noise floor** (grey,
     dotted) as the 2nd harmonic would read it. Where H2 or H3 runs along it, that part is room noise,
@@ -128,7 +139,8 @@ switching on fades in; noise is held at −12 dBFS.
 The measurement, of a simulated speaker (5 ms away, −6 dB, a roll-off at 5 kHz, a known 2nd and 3rd
 harmonic): its arrival, its response within 0.25 dB, H2 and H3 within 1 dB, the noise floor well
 below; a clean system shows no harmonics and its impulse response is a clean spike; silence is too
-quiet; the reverberation time of a synthetic room (0.5 s, then 0.25 s); smoothing.
+quiet; the reverberation time of a synthetic room (0.5 s, then 0.25 s); gating (a speaker with a
+reflection 3 ms later: found at 2.98 ms; the room's 10 dB ripple gone from the gated curve); smoothing.
 
 ## The plan
 1. **Bars** (done).
