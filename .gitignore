@@ -26,5 +26,6 @@ Thumbs.db
 # The PC tests
 test/rta_test
 test/gen_test
+test/meas_test
 tools/*.csv
 test/*.csv

@@ -1,10 +1,10 @@
 # Liza: an audio spectrum analyser
 
-A real-time spectrum analyser on the ESP32-P4 7" board (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B), with a
+A real-time spectrum analyser, signal generator and speaker/room measurer on the ESP32-P4 7" board (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B), with a
 USB microphone (USB Audio Class 1, such as the Marantz MPM-1000U) in its USB-A port.
 
 ## On the screen
-Three views, chosen at the top: **Bars**, **Line** and **Spectrogram**.
+Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure**.
 - **31 bars**, one each third of an octave from 20 Hz to 20 kHz (the ISO centres), on a dB scale, with
   a **peak mark** on each (held for 2 s, then falling 20 dB a second). A bar turns red above −3 dBFS.
 - **The line:** the FFT's full detail as a curve, one point per pixel from 20 Hz to 20 kHz on a log
@@ -20,6 +20,25 @@ Three views, chosen at the top: **Bars**, **Line** and **Spectrogram**.
   orange to pale yellow over the Range chosen (the key is under the graph). Where several FFT bins
   fall on one row it shows the loudest, so a tone stays a sharp line. Weighting, Freeze and Range
   apply to it; Response and Peaks don't (it isn't smoothed).
+- **Measure:** plays a sweep (20 Hz to 20 kHz, 2.7 s) through the output and records it with the
+  microphone, then shows the **frequency response** (in dB against the sweep: 0 dB means what came
+  back was as loud as what went out) and, from the same sweep, the **2nd and 3rd harmonics** (H2 in
+  blue, H3 in green), drawn at the frequency of the tone that made them: a harmonic curve 40 dB below
+  the response is 1% distortion. It's Farina's method, as in Music Only's room measurement.
+  - **Measure** starts one (it stops the Signal generator first); keep quiet for about 4 seconds.
+    The button shows its progress, then a second or two of working out.
+  - **Level** −30, −20 or −12 dBFS, and **Output** left, right or both.
+  - **Smoothing:** none, 1/48, 1/24, 1/12, 1/6 or 1/3 octave (tap to step through).
+  - **H2 H3** shows or hides the harmonics of the curve chosen.
+  - **Curves:** up to four are kept (until a restart; a fifth replaces the oldest), each in its own
+    colour. Tap one to show it and choose it, tap the chosen one to hide it, hold one to delete it.
+  - The line at the top: the curve's output and level, the **arrival** (from the sweep leaving to it
+    arriving, including the board's own few milliseconds), and how far the sweep was above the noise.
+    It warns if the microphone clipped, or if the sweep was too quiet to use.
+  - **Tap the graph** for a readout: the frequency, the level and the harmonics in % (with THD, the 2nd
+    to 5th together).
+  - The response is the first 500 ms after the sound arrives, so in a room it includes the room.
+  - The microphone isn't calibrated: the Marantz's own bass roll-off and treble rise are in the curve.
 - **The total level** (all the bands together) at the top right.
 - **Response:** how the levels are smoothed. The button opens a choice of time constants: Fast
   (125 ms), 250 ms, 500 ms, Slow (1 s), 2 s, 5 s or 10 s, as on a sound level meter; or **Average**,
@@ -59,6 +78,8 @@ so it has that core to itself); it reports its share of the core in the log once
 
 ## The parts
 - `core/fft.c`: a real FFT in single precision (n real samples as n/2 complex ones).
+- `core/meas.c`: the sweep, its deconvolution, the response and harmonics; `core/cfft.c`: a complex
+  FFT for it. `main/measure.c`: a measurement on the board (plays, records, analyses).
 - `core/gen.c`: the signal generator. `main/audio_out.c`: the sound output (from Humble).
 - `core/rta.c`: the bands, the line, the spectrogram's columns, weighting, smoothing and peak hold, fed by the microphone and read by the
   screen without locks.
@@ -86,6 +107,12 @@ the line (a tone's level at its point, nothing an octave away); each FFT size an
 
 The generator: pink noise and a sine read their set level on the analyser; left only is left only;
 switching on fades in; noise is held at −12 dBFS.
+
+    cc -O2 -Wall -I../core meas_test.c ../core/meas.c ../core/cfft.c -lm -o meas_test && ./meas_test
+
+The measurement, of a simulated speaker (5 ms away, −6 dB, a roll-off at 5 kHz, a known 2nd and 3rd
+harmonic): its arrival, its response within 0.25 dB, H2 and H3 within 1 dB; a clean system shows no
+harmonics; silence is too quiet; smoothing.
 
 ## The plan
 1. **Bars** (done).

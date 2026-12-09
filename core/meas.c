@@ -1,0 +1,180 @@
+/*
+ * SPDX-FileCopyrightText: 2026 S. Rae
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/* Measuring with a sweep: see meas.h. */
+#include "meas.h"
+#include "cfft.h"
+#include <math.h>
+#include <string.h>
+#include <stdlib.h>
+
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#define BIG_ALLOC(n) heap_caps_malloc((n), MALLOC_CAP_SPIRAM)
+#define BIG_FREE(p) heap_caps_free(p)
+#else
+#define BIG_ALLOC(n) malloc(n)
+#define BIG_FREE(p) free(p)
+#endif
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define F1       15.0f
+#define F2       22000.0f
+#define SPEC_N   32768                           /* the windowed responses' FFT */
+#define WIN_PRE  48                              /* the main window: 1 ms before the peak */
+#define WIN_LEN  24000                           /* to 500 ms after */
+#define H_PRE    240                             /* a harmonic's window: 5 ms before its place */
+
+static float sweep_L(void) { return (float)MEAS_SWEEP_N / MEAS_RATE / logf(F2 / F1); }
+
+void meas_make_sweep(float *x, float amp)
+{
+    /* f(t) = F1 e^(t/L): the frequency multiplied by the same small ratio each sample, the phase
+     * added up (and kept within 0..2 pi, so float is exact enough) */
+    const float L = sweep_L(), r = expf(1.0f / (MEAS_RATE * L));
+    const int fin = MEAS_RATE / 20, fout = MEAS_RATE / 100;
+    float f = F1, ph = 0;
+    for (int i = 0; i < MEAS_SWEEP_N; i++) {
+        float v = sinf(ph);
+        if (i < fin) v *= 0.5f - 0.5f * cosf((float)M_PI * (float)i / (float)fin);
+        if (i > MEAS_SWEEP_N - fout) v *= 0.5f - 0.5f * cosf((float)M_PI * (float)(MEAS_SWEEP_N - i) / (float)fout);
+        x[i] = v * amp;
+        ph += 2 * (float)M_PI * f / MEAS_RATE;
+        if (ph >= 2 * (float)M_PI) ph -= 2 * (float)M_PI;
+        f *= r;
+    }
+}
+
+/* the power spectrum (SPEC_N/2 bins) of len samples of the impulse response from 'start' (taken
+ * round the end, as the deconvolution is circular), faded in over fin and out over its last quarter */
+static void window_spec(cfft_t *f, cpx_t *z, float *pw, const float *ir, int start, int len, int fin, void (*yield)(void))
+{
+    memset(z, 0, sizeof(cpx_t) * SPEC_N);
+    const int fout = len / 4;
+    for (int i = 0; i < len && i < SPEC_N; i++) {
+        float w = 1;
+        if (i < fin) w = 0.5f - 0.5f * cosf((float)M_PI * (float)i / (float)fin);
+        if (i > len - fout) w = 0.5f - 0.5f * cosf((float)M_PI * (float)(len - i) / (float)fout);
+        z[i].re = ir[((start + i) % MEAS_N + MEAS_N) % MEAS_N] * w;
+    }
+    cfft_run(f, z, false, yield);
+    for (int k = 0; k < SPEC_N / 2; k++) pw[k] = z[k].re * z[k].re + z[k].im * z[k].im;
+}
+
+/* the power at frequency hz, over a point's width (its bins' mean; between bins if narrower) */
+static float power_at(const float *pw, float hz)
+{
+    const float bin = (float)MEAS_RATE / SPEC_N, half = powf(1000.0f, 0.5f / (MEAS_PTS - 1));
+    const float lo = hz / half / bin, hi = hz * half / bin;
+    if (hi - lo >= 1) {
+        int a = (int)ceilf(lo), b = (int)floorf(hi);
+        if (b >= SPEC_N / 2) b = SPEC_N / 2 - 1;
+        double s = 0;
+        for (int k = a; k <= b; k++) s += pw[k];
+        return b >= a ? (float)(s / (b - a + 1)) : 0;
+    }
+    const float x = hz / bin;
+    int k = (int)x;
+    if (k + 1 >= SPEC_N / 2) k = SPEC_N / 2 - 2;
+    const float fr = x - (float)k;
+    return pw[k] * (1 - fr) + pw[k + 1] * fr;
+}
+
+static float db(float p) { return p > 1e-20f ? 10 * log10f(p) : MEAS_NONE; }
+
+int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, void (*yield)(void))
+{
+    int ret = MEAS_NOMEM;
+    cfft_t *F = cfft_new(MEAS_N), *S = cfft_new(SPEC_N);
+    cpx_t *Y = BIG_ALLOC(sizeof(cpx_t) * MEAS_N), *X = BIG_ALLOC(sizeof(cpx_t) * MEAS_N);
+    float *ir = NULL, *pw = NULL;
+    cpx_t *z = NULL;
+    if (!F || !S || !Y || !X) goto out;
+
+    r->rec_peak = 0;
+    for (int i = 0; i < MEAS_N; i++) {
+        const float v = i < n ? rec[i] : 0;
+        Y[i].re = v; Y[i].im = 0;
+        if (fabsf(v) > r->rec_peak) r->rec_peak = fabsf(v);
+        X[i].re = i < MEAS_SWEEP_N ? sweep[i] : 0; X[i].im = 0;
+    }
+    cfft_run(F, Y, false, yield);
+    cfft_run(F, X, false, yield);
+    float xmax = 0;
+    for (int i = 0; i < MEAS_N; i++) { const float p = X[i].re * X[i].re + X[i].im * X[i].im; if (p > xmax) xmax = p; }
+    const float eps = xmax * 1e-6f, bin = (float)MEAS_RATE / MEAS_N;
+    for (int i = 0; i < MEAS_N; i++) {
+        const int k = i <= MEAS_N / 2 ? i : MEAS_N - i;
+        const float f = (float)k * bin;
+        if (f < 18.0f || f > 21000.0f) { Y[i].re = Y[i].im = 0; continue; }
+        const float xr = X[i].re, xi = X[i].im, d = xr * xr + xi * xi + eps, yr = Y[i].re, yi = Y[i].im;
+        Y[i].re = (yr * xr + yi * xi) / d;
+        Y[i].im = (yi * xr - yr * xi) / d;
+    }
+    BIG_FREE(X); X = NULL;
+    cfft_run(F, Y, true, yield);                  /* the impulse response */
+    cfft_free(F); F = NULL;
+    ir = (float *)Y;                              /* (its real parts, packed into the same memory) */
+    for (int i = 0; i < MEAS_N; i++) ir[i] = Y[i].re;
+
+    int peak = 0;
+    float pv = 0;
+    for (int i = 0; i < MEAS_N; i++) if (fabsf(ir[i]) > pv) { pv = fabsf(ir[i]); peak = i; }
+    r->delay_ms = (float)(peak - MEAS_PRE) * 1000.0f / MEAS_RATE;
+    double ns = 0;                                /* the noise: 0.6 to 1.0 s after the peak */
+    const int n0 = peak + MEAS_RATE * 6 / 10, n1 = peak + MEAS_RATE;
+    for (int i = n0; i < n1; i++) { const float v = ir[i % MEAS_N]; ns += (double)v * v; }
+    const float nrms = sqrtf((float)(ns / (n1 - n0)));
+    r->snr_db = nrms > 0 ? 20 * log10f(pv / nrms) : 200;
+
+    z = BIG_ALLOC(sizeof(cpx_t) * SPEC_N);
+    pw = BIG_ALLOC(sizeof(float) * SPEC_N / 2);
+    if (!z || !pw) goto out;
+    window_spec(S, z, pw, ir, peak - WIN_PRE, WIN_PRE + WIN_LEN, WIN_PRE, yield);
+    for (int i = 0; i < MEAS_PTS; i++) r->resp[i] = db(power_at(pw, MEAS_HZ(i)));
+
+    const float L = sweep_L() * MEAS_RATE;        /* (in samples) */
+    static float thd_p[MEAS_PTS];
+    for (int i = 0; i < MEAS_PTS; i++) thd_p[i] = 0;
+    for (int k = 2; k <= 5; k++) {
+        const float d = L * logf((float)k), dprev = L * logf((float)(k - 1));
+        int len = (int)(0.8f * (d - dprev));
+        if (len > MEAS_RATE / 4) len = MEAS_RATE / 4;
+        window_spec(S, z, pw, ir, peak - (int)lroundf(d) - H_PRE, H_PRE + len, H_PRE, yield);
+        for (int i = 0; i < MEAS_PTS; i++) {
+            const float g = (float)k * MEAS_HZ(i);
+            const float p = g <= 20000.0f ? power_at(pw, g) : 0;
+            if (g <= 20000.0f) thd_p[i] += p;
+            if (k == 2) r->h2[i] = g <= 20000.0f ? db(p) : MEAS_NONE;
+            if (k == 3) r->h3[i] = g <= 20000.0f ? db(p) : MEAS_NONE;
+        }
+    }
+    for (int i = 0; i < MEAS_PTS; i++) r->thd[i] = 2 * MEAS_HZ(i) <= 20000.0f ? db(thd_p[i]) : MEAS_NONE;
+    ret = r->snr_db < 20 ? MEAS_QUIET : MEAS_OK;
+out:
+    cfft_free(F);
+    cfft_free(S);
+    BIG_FREE(Y);
+    BIG_FREE(X);
+    BIG_FREE(z);
+    BIG_FREE(pw);
+    return ret;
+}
+
+void meas_smooth(const float *in, float *out, float oct)
+{
+    /* the points are 10 octaves / (MEAS_PTS - 1) apart: a fraction of an octave is so many each side */
+    const int w = oct > 0 ? (int)lroundf(oct * 0.5f * (MEAS_PTS - 1) / 9.9658f) : 0;
+    static float lin[MEAS_PTS];
+    for (int i = 0; i < MEAS_PTS; i++) lin[i] = in[i] > MEAS_NONE ? powf(10, in[i] / 10) : -1;
+    for (int i = 0; i < MEAS_PTS; i++) {
+        if (lin[i] < 0 || w == 0) { out[i] = in[i]; continue; }
+        float s = 0;
+        int c = 0;
+        for (int j = i - w; j <= i + w; j++) if (j >= 0 && j < MEAS_PTS && lin[j] >= 0) { s += lin[j]; c++; }
+        out[i] = s > 1e-20f ? 10 * log10f(s / (float)c) : MEAS_NONE;
+    }
+}
