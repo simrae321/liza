@@ -27,5 +27,6 @@ Thumbs.db
 test/rta_test
 test/gen_test
 test/meas_test
+test/mfile_test
 tools/*.csv
 test/*.csv

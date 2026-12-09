@@ -21,13 +21,14 @@
  *
  * Measure (the fourth view) plays a sweep through the output and records it with the microphone:
  *
- *   [Measure]  Level [-30][-20][-12]  Output [L][R][Both]  Smoothing [1/6 oct]  [Dist.]  Curves [1][2][3][4]
+ *   [Measure][Files]  Level [-20 dB]  Output [L][R][Both]  Show [Resp.][IR]  Window  Smoothing  [H2 H3]  Curves [1][2][3][4]
  *
  * It draws the frequency response (dB against the sweep), and with Dist. the 2nd and 3rd harmonics of
  * the curve last chosen, at the fundamental's frequency (so 40 dB below the response is 1%), over the
  * noise floor (dotted) as the 2nd harmonic would read it: where they're near it, they're noise. Up to four
- * curves are kept (until a restart); a fifth replaces the oldest. Tap a curve's button to show or hide
- * it (and choose it); hold it to delete it. Tap the graph for a readout: frequency, level, and the
+ * curves are shown at once; a fifth replaces the oldest. Tap a curve's button to show or hide it (and
+ * choose it); hold it for its details (name, speaker, microphone, notes), Save (to the SD card) and
+ * Remove. Files lists those saved on the card, to Load (as a curve) or Delete. Tap the graph for a readout: frequency, level, and the
  * harmonics in %.
  *
  * Analysis opens a panel for the FFT's size (4096, 8192, 16384) and how often a new set is worked out
@@ -62,6 +63,8 @@
 #include "gen.h"
 #include "meas.h"
 #include "measure.h"
+#include "mfile.h"
+#include "sd.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -111,6 +114,25 @@ static void keep(const char *key, int v)
     if (nvs_open("liza", NVS_READWRITE, &h) == ESP_OK) { nvs_set_i32(h, key, v); nvs_commit(h); nvs_close(h); }
 #else
     (void)key; (void)v;
+#endif
+}
+static void keep_str(const char *key, const char *v)
+{
+#ifdef ESP_PLATFORM
+    nvs_handle_t h;
+    if (nvs_open("liza", NVS_READWRITE, &h) == ESP_OK) { nvs_set_str(h, key, v); nvs_commit(h); nvs_close(h); }
+#else
+    (void)key; (void)v;
+#endif
+}
+static void kept_str(const char *key, char *out, size_t cap, const char *dflt)
+{
+    snprintf(out, cap, "%s", dflt);
+#ifdef ESP_PLATFORM
+    nvs_handle_t h;
+    if (nvs_open("liza", NVS_READONLY, &h) == ESP_OK) { size_t n = cap; if (nvs_get_str(h, key, out, &n) != ESP_OK) snprintf(out, cap, "%s", dflt); nvs_close(h); }
+#else
+    (void)key;
 #endif
 }
 static int kept(const char *key, int dflt)
@@ -294,6 +316,7 @@ static void draw_line(void)
 static const uint32_t MCOL[MCURVES] = { C_ACCENT, 0x4FD1C5, 0xF6AD55, 0xF687B3 };
 static meas_result_t *s_m[MCURVES], *s_msm[MCURVES];   /* each curve as measured, and smoothed (PSRAM) */
 static bool s_mused[MCURVES], s_mvis[MCURVES];
+static meas_meta_t s_mmeta[MCURVES];            /* each curve's name, speaker, microphone, notes (name "" = "Curve N") */
 static int s_mno[MCURVES], s_mout[MCURVES], s_mlev[MCURVES], s_mcount, s_msel = -1;
 static int s_mlev_v = 1, s_mout_v = 2, s_msm_v = 4;
 static bool s_mdist = true;
@@ -313,8 +336,8 @@ static bool s_gnone[4];                         /* Auto found no reflection */
 static const int MLEVELS[3] = { -30, -20, -12 };
 static const float MSMOOTH[6] = { 0, 1.0f / 48, 1.0f / 24, 1.0f / 12, 1.0f / 6, 1.0f / 3 };
 static const char *const MSMOOTH_N[6] = { "None", "1/48 oct", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct" };
-static lv_obj_t *s_mbtn, *s_mlb[3], *s_mob[3], *s_msmb, *s_mdb, *s_mcb[MCURVES], *s_minfo, *s_lh2, *s_lh3, *s_lnz;
-static lv_obj_t *s_mshow[2], *s_mzb, *s_mscb, *s_mctx[2], *s_tl[5], *s_mwb;
+static lv_obj_t *s_mbtn, *s_mob[3], *s_msmb, *s_mdb, *s_mcb[MCURVES], *s_minfo, *s_lh2, *s_lh3, *s_lnz;
+static lv_obj_t *s_mshow[2], *s_mzb, *s_mscb, *s_mctx[2], *s_tl[5], *s_mwb, *s_mlvb, *s_mfiles;
 
 static void apply_window(int i)                 /* a curve's response through the window chosen */
 {
@@ -1032,7 +1055,11 @@ static void chip_style(int i)                   /* a curve's button: its colour 
 }
 static void show_meas(void)
 {
-    for (int i = 0; i < 3; i++) lit(s_mlb[i], i == s_mlev_v);
+    {
+        char lb[16];
+        snprintf(lb, sizeof(lb), "%d dB", MLEVELS[s_mlev_v]);
+        lv_label_set_text(lv_obj_get_child(s_mlvb, 0), lb);
+    }
     for (int i = 0; i < 3; i++) lit(s_mob[i], i == s_mout_v);
     lv_label_set_text(lv_obj_get_child(s_msmb, 0), MSMOOTH_N[s_msm_v]);   /* ("1/6 oct" etc.) */
     lit(s_mdb, s_mdist);
@@ -1066,7 +1093,8 @@ static void info_curve(int i)
     char b[200];
     const meas_result_t *m = s_m[i];
     if (s_mir) {                                /* the reverberation time, in octaves */
-        int n = snprintf(b, sizeof(b), "Curve %d, reverberation time RT60 (s):", s_mno[i]);
+        int n = s_mmeta[i].name[0] ? snprintf(b, sizeof(b), "%s, reverberation time RT60 (s):", s_mmeta[i].name)
+                                   : snprintf(b, sizeof(b), "Curve %d, reverberation time RT60 (s):", s_mno[i]);
         for (int k = 0; k < MEAS_RT_BANDS; k++) {
             const float f = MEAS_RT_FC[k];
             char fn[16];
@@ -1078,7 +1106,9 @@ static void info_curve(int i)
         info(b);
         return;
     }
-    int n = snprintf(b, sizeof(b), "Curve %d: %s, %d dBFS, arrival %.1f ms, %.0f dB over the noise.", s_mno[i],
+    char nm[64];
+    if (s_mmeta[i].name[0]) snprintf(nm, sizeof(nm), "%d %s", s_mno[i], s_mmeta[i].name); else snprintf(nm, sizeof(nm), "Curve %d", s_mno[i]);
+    int n = snprintf(b, sizeof(b), "%s: %s, %d dBFS, arrival %.1f ms, %.0f dB over the noise.", nm,
                      s_mout[i] == GEN_LEFT ? "left" : s_mout[i] == GEN_RIGHT ? "right" : "both", s_mlev[i], (double)m->delay_ms, (double)m->snr_db);
     if (s_gnone[i]) snprintf(b + n, sizeof(b) - (size_t)n, " No reflection found: windowed at 50 ms.");
     else if (s_gwin[i] < 500)
@@ -1098,7 +1128,7 @@ static void mbtn_cb(lv_event_t *e)
     if (s_g.on) { s_g.on = false; gen_apply(); }  /* (the generator fades out while the measurement listens first) */
     if (measure_start((float)MLEVELS[s_mlev_v], s_mout_v + 1)) info("Measuring: keep quiet for 4 seconds...");
 }
-static void mlev_cb(lv_event_t *e) { s_mlev_v = (int)(intptr_t)lv_event_get_user_data(e); keep("mlev", s_mlev_v); show_meas(); }
+static void mlev_cb(lv_event_t *e) { (void)e; s_mlev_v = (s_mlev_v + 1) % 3; keep("mlev", s_mlev_v); show_meas(); }
 static void mout_cb(lv_event_t *e) { s_mout_v = (int)(intptr_t)lv_event_get_user_data(e); keep("mout", s_mout_v); show_meas(); }
 static void msm_cb(lv_event_t *e)
 {
@@ -1130,19 +1160,280 @@ static void mwin_cb(lv_event_t *e)              /* the window: Room, Auto, 2, 5,
     if (s_msel >= 0 && s_mused[s_msel] && !s_mir) info_curve(s_msel);
     show_meas();
 }
+static void open_curve(int i);
 static void mchip_cb(lv_event_t *e)
 {
     const int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (!s_mused[i]) return;
-    if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) {   /* held: deleted */
-        s_mused[i] = false;
-        if (s_msel == i) pick_newest_shown();
-        if (s_msel < 0) info("Curve deleted.");
-    } else if (!s_mvis[i]) { s_mvis[i] = true; s_msel = i; info_curve(i); }   /* hidden: shown, and chosen */
+    if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) { open_curve(i); return; }   /* held: its details, Save, Remove */
+    else if (!s_mvis[i]) { s_mvis[i] = true; s_msel = i; info_curve(i); }   /* hidden: shown, and chosen */
     else if (s_msel != i) { s_msel = i; info_curve(i); }                      /* shown: chosen */
     else { s_mvis[i] = false; pick_newest_shown(); }                           /* chosen: hidden */
     show_meas();
 }
+/* ------------------------------------------------------------ a curve's details, and saving it */
+static lv_obj_t *s_cdlg, *s_ctitle, *s_cta[4], *s_cstat, *s_kb, *s_crm;
+static int s_cur = -1;                          /* the curve the panel is for */
+static bool s_rm_sure;
+
+static void kb_show(lv_obj_t *ta)               /* the keyboard, for a text box (NULL: away) */
+{
+    lv_keyboard_set_textarea(s_kb, ta);
+    if (ta) { lv_obj_move_foreground(s_kb); lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN); }
+    else lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+}
+static void curve_fields_out(void)              /* the text boxes into the curve's details */
+{
+    if (s_cur < 0) return;
+    meas_meta_t *m = &s_mmeta[s_cur];
+    snprintf(m->name, sizeof(m->name), "%s", lv_textarea_get_text(s_cta[0]));
+    snprintf(m->speaker, sizeof(m->speaker), "%s", lv_textarea_get_text(s_cta[1]));
+    snprintf(m->mic, sizeof(m->mic), "%s", lv_textarea_get_text(s_cta[2]));
+    snprintf(m->notes, sizeof(m->notes), "%s", lv_textarea_get_text(s_cta[3]));
+    keep_str("spkr", m->speaker);               /* (the next measurement starts with these) */
+    keep_str("micn", m->mic);
+}
+static void ta_cb(lv_event_t *e)
+{
+    lv_obj_t *ta = lv_event_get_target_obj(e);
+    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) kb_show(ta);
+}
+static void kb_cb(lv_event_t *e)                /* the keyboard's tick or close: done with that box */
+{
+    const lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_READY || c == LV_EVENT_CANCEL) { curve_fields_out(); kb_show(NULL); if (s_cur >= 0) info_curve(s_cur); }
+}
+static void open_curve(int i)
+{
+    s_cur = i;
+    s_rm_sure = false;
+    lv_label_set_text(lv_obj_get_child(s_crm, 0), "Remove");
+    char t[96];
+    snprintf(t, sizeof(t), "Curve %d: %s, %d dBFS", s_mno[i], s_mout[i] == GEN_LEFT ? "left" : s_mout[i] == GEN_RIGHT ? "right" : "both", s_mlev[i]);
+    lv_label_set_text(s_ctitle, t);
+    lv_textarea_set_text(s_cta[0], s_mmeta[i].name);
+    lv_textarea_set_text(s_cta[1], s_mmeta[i].speaker);
+    lv_textarea_set_text(s_cta[2], s_mmeta[i].mic);
+    lv_textarea_set_text(s_cta[3], s_mmeta[i].notes);
+    lv_label_set_text(s_cstat, "Name it, then Save: it goes on the SD card (as .lzm, .txt and _ir.wav).");
+    lv_obj_remove_flag(s_cdlg, LV_OBJ_FLAG_HIDDEN);
+}
+static void cclose_cb(lv_event_t *e)
+{
+    (void)e;
+    curve_fields_out();
+    kb_show(NULL);
+    lv_obj_add_flag(s_cdlg, LV_OBJ_FLAG_HIDDEN);
+    if (s_cur >= 0 && s_mused[s_cur]) info_curve(s_cur);
+    show_meas();
+}
+static void csave_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_cur < 0) return;
+    curve_fields_out();
+    kb_show(NULL);
+    meas_meta_t *m = &s_mmeta[s_cur];
+    if (!m->name[0]) snprintf(m->name, sizeof(m->name), "Measurement %d", s_mno[s_cur]);
+    lv_textarea_set_text(s_cta[0], m->name);
+    m->level_db = s_mlev[s_cur];
+    m->out = s_mout[s_cur];
+    char fn[MFILE_TEXT], msg[160];
+    mfile_safe_name(m->name, fn, sizeof(fn));
+    if (!fn[0]) snprintf(fn, sizeof(fn), "Measurement %d", s_mno[s_cur]);
+    if (!sd_mount(msg, sizeof(msg))) { lv_label_set_text(s_cstat, msg); return; }
+    char path[300];
+    snprintf(path, sizeof(path), "%s/%s.lzm", SD_DIR, fn);
+    FILE *old = fopen(path, "rb");
+    const bool existed = old != NULL;
+    if (old) fclose(old);
+    bool ok = mfile_save(path, m, s_m[s_cur]);
+    snprintf(path, sizeof(path), "%s/%s.txt", SD_DIR, fn);
+    ok = ok && mfile_export_txt(path, m, s_m[s_cur]);
+    snprintf(path, sizeof(path), "%s/%s_ir.wav", SD_DIR, fn);
+    ok = ok && mfile_export_wav(path, s_m[s_cur]);
+    sd_unmount();
+    if (ok) snprintf(msg, sizeof(msg), "Saved as \"%s\" in liza on the card%s.", fn, existed ? " (replacing the one of that name)" : "");
+    else snprintf(msg, sizeof(msg), "Couldn't save it: is the card full, or locked?");
+    lv_label_set_text(s_cstat, msg);
+    info_curve(s_cur);
+}
+static void crm_cb(lv_event_t *e)               /* Remove (from the screen; a file saved stays): tap twice */
+{
+    (void)e;
+    if (s_cur < 0) return;
+    if (!s_rm_sure) { s_rm_sure = true; lv_label_set_text(lv_obj_get_child(s_crm, 0), "Sure?"); return; }
+    s_mused[s_cur] = false;
+    if (s_msel == s_cur) pick_newest_shown();
+    if (s_msel < 0) info("Curve removed.");
+    s_cur = -1;
+    kb_show(NULL);
+    lv_obj_add_flag(s_cdlg, LV_OBJ_FLAG_HIDDEN);
+    show_meas();
+}
+static lv_obj_t *dialog_panel(lv_obj_t *scr, lv_obj_t **dlg, int x, int y, int w, int h)
+{
+    *dlg = kit_box(scr, 0, 0, 1024, 600, C_BG);
+    lv_obj_set_style_bg_opa(*dlg, LV_OPA_70, 0);
+    lv_obj_add_flag(*dlg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *p = kit_box(*dlg, x, y, w, h, C_PANEL);
+    lv_obj_set_style_radius(p, 12, 0);
+    lv_obj_set_style_border_width(p, 1, 0);
+    lv_obj_set_style_border_color(p, lv_color_hex(C_LINE), 0);
+    lv_obj_add_flag(*dlg, LV_OBJ_FLAG_HIDDEN);
+    return p;
+}
+static void make_curve_dialog(lv_obj_t *scr)
+{
+    lv_obj_t *p = dialog_panel(scr, &s_cdlg, 112, 24, 800, 310);
+    s_ctitle = kit_text(p, 24, 16, &lv_font_montserrat_22, C_TEXT, "");
+    static const char *const fl[4] = { "Name", "Speaker", "Microphone", "Notes" };
+    static const int mx[4] = { MFILE_TEXT - 1, MFILE_TEXT - 1, MFILE_TEXT - 1, 95 };
+    for (int i = 0; i < 4; i++) {
+        kit_text(p, 24, 70 + i * 52, &lv_font_montserrat_16, C_DIM, fl[i]);
+        lv_obj_t *ta = lv_textarea_create(p);
+        lv_obj_set_pos(ta, 140, 58 + i * 52);
+        lv_obj_set_size(ta, 500, 44);
+        lv_textarea_set_one_line(ta, true);
+        lv_textarea_set_max_length(ta, (uint32_t)mx[i]);
+        lv_obj_set_style_text_font(ta, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_bg_color(ta, lv_color_hex(C_BG), 0);
+        lv_obj_set_style_text_color(ta, lv_color_hex(C_TEXT), 0);
+        lv_obj_set_style_border_color(ta, lv_color_hex(C_LINE), 0);
+        lv_obj_add_event_cb(ta, ta_cb, LV_EVENT_FOCUSED, NULL);
+        s_cta[i] = ta;
+    }
+    lv_textarea_set_placeholder_text(s_cta[0], "e.g. Living room, left");
+    lv_textarea_set_placeholder_text(s_cta[1], "e.g. KEF LS50");
+    lv_textarea_set_placeholder_text(s_cta[3], "e.g. 1 m, tweeter height");
+    kit_button(p, 660, 58, 116, 46, "Save", csave_cb, NULL);
+    s_crm = kit_button(p, 660, 110, 116, 46, "Remove", crm_cb, NULL);
+    kit_button(p, 660, 214, 116, 46, "Close", cclose_cb, NULL);
+    s_cstat = kit_text(p, 24, 274, &lv_font_montserrat_12, C_DIM, "");
+    lv_obj_set_width(s_cstat, 752);
+    s_kb = lv_keyboard_create(s_cdlg);
+    lv_obj_set_size(s_kb, 1024, 256);
+    lv_obj_align(s_kb, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_add_event_cb(s_kb, kb_cb, LV_EVENT_ALL, NULL);
+    lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+}
+
+/* ------------------------------------------------------------ the measurements saved on the card */
+#define FMAX 64
+static lv_obj_t *s_fdlg, *s_flist, *s_fstat, *s_fdel;
+static char (*s_fnames)[MFILE_TEXT];            /* (PSRAM) */
+static int s_fn, s_fsel = -1;
+static bool s_fdel_sure;
+
+static void frow_cb(lv_event_t *e)
+{
+    s_fsel = (int)(intptr_t)lv_event_get_user_data(e);
+    s_fdel_sure = false;
+    lv_label_set_text(lv_obj_get_child(s_fdel, 0), "Delete");
+    for (uint32_t k = 0; k < lv_obj_get_child_count(s_flist); k++) {
+        lv_obj_t *b = lv_obj_get_child(s_flist, (int32_t)k);
+        lit(b, (int)(intptr_t)lv_obj_get_user_data(b) == s_fsel);
+    }
+}
+static void files_refresh(void)                 /* the list from the card: each name, with its speaker */
+{
+    lv_obj_clean(s_flist);
+    s_fsel = -1;
+    char msg[96];
+    if (!s_fnames) s_fnames = BIG_ALLOC(sizeof(*s_fnames) * FMAX);
+    if (!s_fnames) return;
+    if (!sd_mount(msg, sizeof(msg))) { s_fn = 0; lv_label_set_text(s_fstat, msg); return; }
+    s_fn = mfile_list(SD_DIR, s_fnames, FMAX);
+    for (int i = 0; i < s_fn; i++) {
+        char path[300], t[260];
+        meas_meta_t m;
+        snprintf(path, sizeof(path), "%s/%s.lzm", SD_DIR, s_fnames[i]);
+        if (mfile_load(path, &m, NULL))
+            snprintf(t, sizeof(t), "%s%s%s%s%s", m.name, m.speaker[0] ? "   -   " : "", m.speaker, m.notes[0] ? "   -   " : "", m.notes);
+        else snprintf(t, sizeof(t), "%s   (can't be read)", s_fnames[i]);
+        lv_obj_t *b = kit_button(s_flist, 0, i * 52, 600, 46, t, frow_cb, (void *)(intptr_t)i);
+        lv_obj_set_user_data(b, (void *)(intptr_t)i);
+        lv_obj_t *l = lv_obj_get_child(b, 0);
+        lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
+        lv_obj_set_width(l, 576);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 12, 0);
+    }
+    sd_unmount();
+    if (s_fn) snprintf(msg, sizeof(msg), "%d saved on the card. Choose one, then Load.", s_fn);
+    else snprintf(msg, sizeof(msg), "None saved yet: hold a curve's button, then Save.");
+    lv_label_set_text(s_fstat, msg);
+}
+static void files_cb(lv_event_t *e)
+{
+    (void)e;
+    s_fdel_sure = false;
+    lv_label_set_text(lv_obj_get_child(s_fdel, 0), "Delete");
+    lv_obj_remove_flag(s_fdlg, LV_OBJ_FLAG_HIDDEN);
+    files_refresh();
+}
+static void fclose_cb(lv_event_t *e) { (void)e; lv_obj_add_flag(s_fdlg, LV_OBJ_FLAG_HIDDEN); }
+static void fload_cb(lv_event_t *e)             /* into a free place, or the oldest curve's */
+{
+    (void)e;
+    if (s_fsel < 0 || s_fsel >= s_fn) { lv_label_set_text(s_fstat, "Choose one first."); return; }
+    int slot = -1;
+    for (int i = 0; i < MCURVES && slot < 0; i++) if (!s_mused[i]) slot = i;
+    if (slot < 0) { slot = 0; for (int i = 1; i < MCURVES; i++) if (s_mno[i] < s_mno[slot]) slot = i; }
+    if (!s_m[slot]) { s_m[slot] = BIG_ALLOC(sizeof(meas_result_t)); s_msm[slot] = BIG_ALLOC(sizeof(meas_result_t)); }
+    if (!s_m[slot] || !s_msm[slot]) return;
+    char msg[96], path[300];
+    if (!sd_mount(msg, sizeof(msg))) { lv_label_set_text(s_fstat, msg); return; }
+    snprintf(path, sizeof(path), "%s/%s.lzm", SD_DIR, s_fnames[s_fsel]);
+    meas_meta_t m;
+    const bool ok = mfile_load(path, &m, s_m[slot]);
+    sd_unmount();
+    if (!ok) { s_mused[slot] = false; lv_label_set_text(s_fstat, "That one can't be read."); return; }
+    *s_msm[slot] = *s_m[slot];
+    s_mmeta[slot] = m;
+    s_mused[slot] = s_mvis[slot] = true;
+    s_mno[slot] = ++s_mcount;
+    s_mout[slot] = m.out >= GEN_LEFT && m.out <= GEN_BOTH ? m.out : GEN_BOTH;
+    s_mlev[slot] = m.level_db;
+    s_msel = slot;
+    s_mark = -1;
+    apply_window(slot);
+    meas_resmooth(slot);
+    info_curve(slot);
+    lv_obj_add_flag(s_fdlg, LV_OBJ_FLAG_HIDDEN);
+    show_meas();
+}
+static void fdel_cb(lv_event_t *e)              /* Delete from the card: tap twice */
+{
+    (void)e;
+    if (s_fsel < 0 || s_fsel >= s_fn) { lv_label_set_text(s_fstat, "Choose one first."); return; }
+    if (!s_fdel_sure) {
+        s_fdel_sure = true;
+        lv_label_set_text(lv_obj_get_child(s_fdel, 0), "Sure?");
+        char t[120];
+        snprintf(t, sizeof(t), "Delete \"%s\" from the card? Tap Sure? to delete it.", s_fnames[s_fsel]);
+        lv_label_set_text(s_fstat, t);
+        return;
+    }
+    char msg[96];
+    if (sd_mount(msg, sizeof(msg))) { mfile_remove(SD_DIR, s_fnames[s_fsel]); sd_unmount(); }
+    s_fdel_sure = false;
+    lv_label_set_text(lv_obj_get_child(s_fdel, 0), "Delete");
+    files_refresh();
+}
+static void make_files_dialog(lv_obj_t *scr)
+{
+    lv_obj_t *p = dialog_panel(scr, &s_fdlg, 112, 40, 800, 520);
+    kit_text(p, 24, 16, &lv_font_montserrat_22, C_TEXT, "Saved measurements");
+    s_flist = kit_box(p, 24, 60, 620, 400, C_PANEL);
+    lv_obj_add_flag(s_flist, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_flist, LV_DIR_VER);
+    kit_button(p, 660, 60, 116, 46, "Load", fload_cb, NULL);
+    s_fdel = kit_button(p, 660, 114, 116, 46, "Delete", fdel_cb, NULL);
+    kit_button(p, 660, 414, 116, 46, "Close", fclose_cb, NULL);
+    s_fstat = kit_text(p, 24, 478, &lv_font_montserrat_12, C_DIM, "");
+    lv_obj_set_width(s_fstat, 752);
+}
+
 static void measure_tick(void)                  /* the measurement's progress and its result */
 {
     int pct;
@@ -1170,6 +1461,16 @@ static void measure_tick(void)                  /* the measurement's progress an
     s_mno[slot] = ++s_mcount;
     s_mout[slot] = s_mout_v + 1;
     s_mlev[slot] = MLEVELS[s_mlev_v];
+    {                                           /* its details: the speaker and microphone last used */
+        meas_meta_t *mm = &s_mmeta[slot];
+        memset(mm, 0, sizeof(*mm));
+        mic_info_t mi;
+        mic_info(&mi);
+        kept_str("spkr", mm->speaker, sizeof(mm->speaker), "");
+        kept_str("micn", mm->mic, sizeof(mm->mic), mi.name[0] ? mi.name : "");
+        mm->level_db = s_mlev[slot];
+        mm->out = s_mout[slot];
+    }
     s_msel = slot;
     s_mark = -1;
     apply_window(slot);
@@ -1349,29 +1650,26 @@ void ui_start(void)
     {
         lv_obj_t *m = s_row_meas;
         kit_text(m, 16, ly, &lv_font_montserrat_12, C_DIM, "Sweep");
-        s_mbtn = kit_button(m, 16, y, 120, h, "Measure", mbtn_cb, NULL);
-        kit_text(m, 148, ly, &lv_font_montserrat_12, C_DIM, "Level (dBFS)");
-        for (int i = 0; i < 3; i++) {
-            char b[8];
-            snprintf(b, sizeof(b), "%d", MLEVELS[i]);
-            s_mlb[i] = kit_button(m, 148 + i * 48, y, 44, h, b, mlev_cb, (void *)(intptr_t)i);
-        }
-        kit_text(m, 300, ly, &lv_font_montserrat_12, C_DIM, "Output");
+        s_mbtn = kit_button(m, 16, y, 104, h, "Measure", mbtn_cb, NULL);
+        s_mfiles = kit_button(m, 124, y, 60, h, "Files", files_cb, NULL);
+        kit_text(m, 196, ly, &lv_font_montserrat_12, C_DIM, "Level");
+        s_mlvb = kit_button(m, 196, y, 64, h, "", mlev_cb, NULL);
+        kit_text(m, 272, ly, &lv_font_montserrat_12, C_DIM, "Output");
         static const char *const on[3] = { "L", "R", "Both" };
-        static const int ox[3] = { 300, 342, 384 }, ow[3] = { 38, 38, 52 };
+        static const int ox[3] = { 272, 314, 356 }, ow[3] = { 38, 38, 52 };
         for (int i = 0; i < 3; i++) s_mob[i] = kit_button(m, ox[i], y, ow[i], h, on[i], mout_cb, (void *)(intptr_t)i);
-        kit_text(m, 448, ly, &lv_font_montserrat_12, C_DIM, "Show");
-        s_mshow[0] = kit_button(m, 448, y, 60, h, "Resp.", mshow_cb, NULL);
-        s_mshow[1] = kit_button(m, 512, y, 44, h, "IR", mshow_cb, (void *)1);
-        kit_text(m, 568, ly, &lv_font_montserrat_12, C_DIM, "Window");
-        s_mwb = kit_button(m, 568, y, 76, h, "", mwin_cb, NULL);
-        s_mctx[0] = kit_text(m, 656, ly, &lv_font_montserrat_12, C_DIM, "Smoothing");
-        s_msmb = kit_button(m, 656, y, 72, h, "", msm_cb, NULL);
-        s_mzb = kit_button(m, 656, y, 72, h, "", mzoom_cb, NULL);
-        s_mctx[1] = kit_text(m, 732, ly, &lv_font_montserrat_12, C_DIM, "Harm.");
-        s_mdb = kit_button(m, 732, y, 54, h, "H2 H3", mdist_cb, NULL);
-        s_mscb = kit_button(m, 732, y, 54, h, "", mscale_cb, NULL);
-        kit_text(m, 792, ly, &lv_font_montserrat_12, C_DIM, "Curves (hold to delete)");
+        kit_text(m, 422, ly, &lv_font_montserrat_12, C_DIM, "Show");
+        s_mshow[0] = kit_button(m, 422, y, 60, h, "Resp.", mshow_cb, NULL);
+        s_mshow[1] = kit_button(m, 486, y, 44, h, "IR", mshow_cb, (void *)1);
+        kit_text(m, 544, ly, &lv_font_montserrat_12, C_DIM, "Window");
+        s_mwb = kit_button(m, 544, y, 76, h, "", mwin_cb, NULL);
+        s_mctx[0] = kit_text(m, 634, ly, &lv_font_montserrat_12, C_DIM, "Smoothing");
+        s_msmb = kit_button(m, 634, y, 76, h, "", msm_cb, NULL);
+        s_mzb = kit_button(m, 634, y, 76, h, "", mzoom_cb, NULL);
+        s_mctx[1] = kit_text(m, 716, ly, &lv_font_montserrat_12, C_DIM, "Harm.");
+        s_mdb = kit_button(m, 716, y, 62, h, "H2 H3", mdist_cb, NULL);
+        s_mscb = kit_button(m, 716, y, 62, h, "", mscale_cb, NULL);
+        kit_text(m, 792, ly, &lv_font_montserrat_12, C_DIM, "Curves (hold: details, save)");
         for (int i = 0; i < MCURVES; i++) {
             s_mcb[i] = kit_button(m, 792 + i * 54, y, 50, h, "-", NULL, NULL);
             lv_obj_add_event_cb(s_mcb[i], mchip_cb, LV_EVENT_SHORT_CLICKED, (void *)(intptr_t)i);
@@ -1404,6 +1702,8 @@ void ui_start(void)
     make_dialog(scr);
     make_gen_dialog(scr);
     make_resp_dialog(scr);
+    make_curve_dialog(scr);
+    make_files_dialog(scr);
     show_settings();
     show_analysis();
     show_gen();
