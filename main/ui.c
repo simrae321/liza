@@ -6,7 +6,10 @@
  *      |  31 bars, one a third of an octave, 20 Hz to 20 kHz, with a peak mark each  |
  *  -90 |__|__|__|__|___________________________________________________________________|
  *        20 31.5   63  125  250  500   1k   2k   4k   8k  16k
- *   Response [Fast][Slow]  Weighting [Flat][A][C]  [Peaks][Clear]  [Freeze]  Range [60][90][120]  Analysis [16k, 23/s]  Signal [Off]
+ *   Response [Fast]  Weighting [Flat][A][C]  [Peaks][Clear]  [Freeze]  Range [60][90][120]  Analysis [16k, 23/s]  Signal [Off]
+ *
+ * Response opens a panel: Fast (125 ms), 250 ms, 500 ms, Slow (1 s), 2 s, 5 s, 10 s, or Average, which
+ * counts every set the same for as long as it runs (its time on the button; Clear starts it again).
  *
  * Analysis opens a panel for the FFT's size (4096, 8192, 16384) and how often a new set is worked out
  * (every 2048, 1024, 512 or 256 samples), with the load on the analysis's core.
@@ -60,7 +63,7 @@
 
 static lv_obj_t *s_mic, *s_total, *s_graph, *s_db[13];
 static uint16_t *s_px;                  /* the graph's pixels */
-static lv_obj_t *s_resp[2], *s_wt[3], *s_peaks, *s_clear, *s_freeze, *s_range[3];
+static lv_obj_t *s_resp, *s_rdlg, *s_rb[RTA_RESPONSES], *s_wt[3], *s_peaks, *s_clear, *s_freeze, *s_range[3];
 static lv_obj_t *s_tab[3], *s_line_lbl[10], *s_read, *s_hint, *s_band_lbl[12], *s_hz, *s_time[3], *s_key[12], *s_key_lo, *s_key_hi;
 static int s_view;                      /* 0 the bars, 1 the spectrogram, 2 the line (as kept in NVS) */
 static float *s_ll, *s_lp;              /* the line's latest levels and peaks (RTA_LINE_PTS each, PSRAM) */
@@ -334,16 +337,33 @@ static void draw_scale(void)            /* the labels round the graph: dB and ba
     }
 }
 
+static void resp_label(void)            /* the Response button: its choice, or the average's time so far */
+{
+    char b[24];
+    const float t = RTA_TAU[s_resp_v];
+    if (s_resp_v == RTA_FAST) snprintf(b, sizeof(b), "Fast");
+    else if (s_resp_v == RTA_SLOW) snprintf(b, sizeof(b), "Slow");
+    else if (s_resp_v == RTA_AVG) {
+        const int sec = (int)rta_avg_secs();
+        if (sec < 3600) snprintf(b, sizeof(b), "Avg %d:%02d", sec / 60, sec % 60);
+        else snprintf(b, sizeof(b), "Avg %dh%02d", sec / 3600, sec / 60 % 60);
+    } else if (t < 1) snprintf(b, sizeof(b), "%.0f ms", (double)t * 1000);
+    else snprintf(b, sizeof(b), "%.0f s", (double)t);
+    lv_obj_t *l = lv_obj_get_child(s_resp, 0);
+    if (strcmp(b, lv_label_get_text(l))) lv_label_set_text(l, b);
+}
+
 static void show_settings(void)
 {
     for (int i = 0; i < 3; i++) lit(s_tab[i], (int)(intptr_t)lv_obj_get_user_data(s_tab[i]) == s_view);
     const lv_opa_t bars_only = s_view == 1 ? LV_OPA_40 : LV_OPA_COVER;   /* (no meaning on the spectrogram) */
-    lv_obj_set_style_opa(s_resp[0], bars_only, 0);
-    lv_obj_set_style_opa(s_resp[1], bars_only, 0);
+    lv_obj_set_style_opa(s_resp, bars_only, 0);
     lv_obj_set_style_opa(s_peaks, bars_only, 0);
     lv_obj_set_style_opa(s_clear, bars_only, 0);
     make_palette();
-    for (int i = 0; i < 2; i++) lit(s_resp[i], i == s_resp_v);
+    for (int i = 0; i < RTA_RESPONSES; i++) lit(s_rb[i], i == s_resp_v);
+    lit(s_resp, s_resp_v == RTA_AVG);
+    resp_label();
     for (int i = 0; i < 3; i++) lit(s_wt[i], i == s_wt_v);
     for (int i = 0; i < 3; i++) lit(s_range[i], i == s_range_v);
     lit(s_peaks, s_peaks_on);
@@ -355,7 +375,36 @@ static void show_settings(void)
     show_readout();
 }
 
-static void resp_cb(lv_event_t *e) { s_resp_v = (int)(intptr_t)lv_event_get_user_data(e); keep("resp", s_resp_v); show_settings(); }
+static void resp_cb(lv_event_t *e)      /* a choice in the panel: taken, and the panel closes */
+{
+    s_resp_v = (int)(intptr_t)lv_event_get_user_data(e);
+    keep("resp2", s_resp_v);
+    lv_obj_add_flag(s_rdlg, LV_OBJ_FLAG_HIDDEN);
+    show_settings();
+}
+static void respb_cb(lv_event_t *e) { (void)e; if (s_view != 1) lv_obj_remove_flag(s_rdlg, LV_OBJ_FLAG_HIDDEN); }
+static void rclose_cb(lv_event_t *e) { (void)e; lv_obj_add_flag(s_rdlg, LV_OBJ_FLAG_HIDDEN); }
+static void make_resp_dialog(lv_obj_t *scr)
+{
+    s_rdlg = kit_box(scr, 0, 0, 1024, 600, C_BG);
+    lv_obj_set_style_bg_opa(s_rdlg, LV_OPA_70, 0);
+    lv_obj_add_flag(s_rdlg, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *p = kit_box(s_rdlg, 172, 120, 680, 340, C_PANEL);
+    lv_obj_set_style_radius(p, 12, 0);
+    lv_obj_set_style_border_width(p, 1, 0);
+    lv_obj_set_style_border_color(p, lv_color_hex(C_LINE), 0);
+    kit_text(p, 24, 18, &lv_font_montserrat_22, C_TEXT, "Response");
+    static const char *const nm[RTA_RESPONSES] = { "Fast 125 ms", "250 ms", "500 ms", "Slow 1 s", "2 s", "5 s", "10 s", "Average" };
+    for (int i = 0; i < RTA_RESPONSES; i++)
+        s_rb[i] = kit_button(p, 24 + (i % 4) * 160, 70 + (i / 4) * 62, 152, 50, nm[i], resp_cb, (void *)(intptr_t)i);
+    lv_obj_t *t = kit_text(p, 24, 206, &lv_font_montserrat_12, C_DIM,
+                           "The times smooth the levels: each is how long a change takes to come most of the way (as a\n"
+                           "sound level meter's Fast and Slow). Average counts every set the same, for as long as it runs:\n"
+                           "its time shows on the button, and Clear (or a new weighting or FFT size) starts it again.");
+    lv_obj_set_width(t, 632);
+    kit_button(p, 680 - 24 - 120, 340 - 24 - 50, 120, 50, "Close", rclose_cb, NULL);
+    lv_obj_add_flag(s_rdlg, LV_OBJ_FLAG_HIDDEN);
+}
 static void wt_cb(lv_event_t *e) { s_wt_v = (int)(intptr_t)lv_event_get_user_data(e); keep("weight", s_wt_v); show_settings(); }
 static void range_cb(lv_event_t *e) { s_range_v = (int)(intptr_t)lv_event_get_user_data(e); keep("range", s_range_v); show_settings(); }
 static void peaks_cb(lv_event_t *e) { (void)e; s_peaks_on = !s_peaks_on; keep("peaks", s_peaks_on); show_settings(); }
@@ -611,6 +660,7 @@ static void tick_cb(lv_timer_t *t)
     else snprintf(b, sizeof(b), "No microphone: plug one into USB-A");
     if (strcmp(b, lv_label_get_text(s_mic))) lv_label_set_text(s_mic, b);
     if (!lv_obj_has_flag(s_dlg, LV_OBJ_FLAG_HIDDEN)) show_load();
+    if (s_resp_v == RTA_AVG) resp_label();      /* (the average's time) */
     static int last_rate;
     if (g_rta_rate != last_rate) { last_rate = g_rta_rate; show_analysis(); draw_scale(); }   /* (the per-second figures) */
     if (s_frozen) return;
@@ -630,7 +680,8 @@ static void tick_cb(lv_timer_t *t)
 
 void ui_start(void)
 {
-    s_resp_v = kept("resp", RTA_FAST);
+    s_resp_v = kept("resp2", -1);
+    if (s_resp_v < 0) s_resp_v = kept("resp", 0) == 1 ? RTA_SLOW : RTA_FAST;   /* (from before: 0 Fast, 1 Slow) */
     s_wt_v = kept("weight", RTA_FLAT);
     s_range_v = kept("range", 1);
     s_peaks_on = kept("peaks", 1) != 0;
@@ -640,7 +691,7 @@ void ui_start(void)
     rta_size(s_n_v, s_hop_v);
     s_view = kept("view", 0);
     if (s_view < 0 || s_view > 2) s_view = 0;
-    if (s_resp_v < 0 || s_resp_v > 1) s_resp_v = RTA_FAST;
+    if (s_resp_v < 0 || s_resp_v >= RTA_RESPONSES) s_resp_v = RTA_FAST;
     if (s_wt_v < 0 || s_wt_v > 2) s_wt_v = RTA_FLAT;
     if (s_range_v < 0 || s_range_v > 2) s_range_v = 1;
 
@@ -727,8 +778,7 @@ void ui_start(void)
 
     const int y = 540, h = 46, ly = y - 18;              /* the controls, each group's name above it */
     kit_text(scr, 16, ly, &lv_font_montserrat_12, C_DIM, "Response");
-    s_resp[0] = kit_button(scr, 16, y, 64, h, "Fast", resp_cb, (void *)(intptr_t)RTA_FAST);
-    s_resp[1] = kit_button(scr, 84, y, 64, h, "Slow", resp_cb, (void *)(intptr_t)RTA_SLOW);
+    s_resp = kit_button(scr, 16, y, 132, h, "Fast", respb_cb, NULL);
     kit_text(scr, 164, ly, &lv_font_montserrat_12, C_DIM, "Weighting");
     static const char *const wn[3] = { "Flat", "A", "C" };
     static const int wx[3] = { 164, 226, 276 }, ww[3] = { 58, 46, 46 };
@@ -749,6 +799,7 @@ void ui_start(void)
     s_sig = kit_button(scr, 900, y, 108, h, "Off", sig_cb, NULL);
     make_dialog(scr);
     make_gen_dialog(scr);
+    make_resp_dialog(scr);
     show_settings();
     show_analysis();
     show_gen();

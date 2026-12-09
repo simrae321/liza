@@ -99,7 +99,7 @@ int main(void)
     /* Fast and Slow: a tone after silence; how close after 0.6 s and 3 s */
     for (int r = 0; r < 2; r++) {
         rta_init(48000);
-        rta_settings(r, RTA_FLAT);
+        rta_settings(r ? RTA_SLOW : RTA_FAST, RTA_FLAT);
         feed(0, 1000, 0.0, 1.0);
         feed(0, 1000, 1.0, 0.6);
         rta_view(&v);
@@ -107,7 +107,7 @@ int main(void)
         feed(0, 1000, 1.0, 2.4);
         rta_view(&v);
         printf("%s: 0.6 s after a tone starts %+.1f dB, 3 s after %+.2f dB\n", r ? "Slow" : "Fast", at06, v.level[band(1000)]);
-        if (r == RTA_FAST) CHECK(at06 > -1.0f);
+        if (r == 0) CHECK(at06 > -1.0f);
         else CHECK(at06 < -2.0f && v.level[band(1000)] > -1.0f);
     }
     /* the peak hold: 2 s at the tone's level after it stops, then falling 20 dB a second */
@@ -195,6 +195,28 @@ int main(void)
             CHECK(fabsf(v.level[band(1000)]) < 0.3f && fabsf(lv[best]) < 1.5f && fabsf(RTA_LINE_HZ(best) - 1000) < 15);
         }
         rta_size(RTA_N_DEF, RTA_HOP_DEF);
+    }
+    /* the average: 4 s of a tone at 0 dB then 4 s of silence reads -3 dB (half the power), and keeps
+     * reading it; the time it holds; Clear starts it again */
+    rta_init(48000);
+    rta_settings(RTA_AVG, RTA_FLAT);
+    feed(0, 1000, 1.0, 4.0);
+    feed(0, 1000, 0.0, 4.0);
+    {
+        rta_view_t va;
+        rta_view(&va);
+        const float secs = rta_avg_secs();
+        feed(0, 1000, 0.0, 0.5);
+        rta_view(&v);
+        printf("average: tone 4 s, silence 4 s: %+.2f dB over %.1f s; 0.5 s more silence %+.2f dB\n", va.level[band(1000)], secs, v.level[band(1000)]);
+        CHECK(fabsf(va.level[band(1000)] + 3.0f) < 0.3f && fabsf(secs - 8.0f) < 0.3f && v.level[band(1000)] < va.level[band(1000)] - 0.15f
+              && v.level[band(1000)] > -3.6f);
+        rta_hold_clear();
+        feed(0, 1000, 1.0, 3.0);
+        rta_view(&v);
+        printf("  after Clear and 3 s of the tone: %+.2f dB over %.1f s (its first sets still held some silence)\n",
+               v.level[band(1000)], rta_avg_secs());
+        CHECK(v.level[band(1000)] > -0.4f && v.level[band(1000)] < 0.01f && fabsf(rta_avg_secs() - 3.0f) < 0.1f);
     }
     /* PCM: 16-bit mono, 24-bit stereo, 24-in-32 */
     {
