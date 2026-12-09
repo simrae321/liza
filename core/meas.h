@@ -32,6 +32,11 @@
 #define MEAS_PTS      944
 #define MEAS_HZ(i)    (20.0f * powf(1000.0f, (float)(i) / (MEAS_PTS - 1)))
 #define MEAS_NONE     (-200.0f)                 /* no reading (a harmonic above 20 kHz) */
+#define MEAS_IR_PRE   48                        /* the impulse response kept: from 1 ms before its peak */
+#define MEAS_IR_N     (MEAS_IR_PRE + 24000)     /* to 500 ms after (the response's window) */
+#define MEAS_RT_BANDS 6                         /* reverberation time: octaves 125 Hz to 4 kHz */
+extern const float MEAS_RT_FC[MEAS_RT_BANDS];
+#define MEAS_RT_LEN   MEAS_RATE                 /* (worked out over 1 s from the peak) */
 
 typedef struct {
     float resp[MEAS_PTS];                       /* dB */
@@ -39,6 +44,8 @@ typedef struct {
     float thd[MEAS_PTS];                        /* the 2nd to 5th together */
     float noise[MEAS_PTS];                      /* the noise floor, as the 2nd harmonic would read it (where
                                                  * H2 or H3 is near it, they are noise, not distortion) */
+    float ir[MEAS_IR_N];                        /* the impulse response (its peak at MEAS_IR_PRE) */
+    float rt[MEAS_RT_BANDS];                    /* reverberation time (RT60 from T30 or T20), s; 0 if it can't be read */
     float delay_ms;                             /* the arrival, from the sweep's start (with the system's own delay) */
     float snr_db;                               /* the impulse response's peak above its noise */
     float rec_peak;                             /* the recording's largest sample (1: clipped) */
@@ -49,5 +56,11 @@ enum { MEAS_OK, MEAS_NOMEM, MEAS_QUIET };
 void meas_make_sweep(float *x, float amp);      /* MEAS_SWEEP_N samples, peak amp */
 /* rec: n samples (at most MEAS_N), the sweep starting at MEAS_PRE. yield (if any) is called now and then. */
 int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, void (*yield)(void));
+/* Reverberation time in each octave band, from n samples of an impulse response starting with its
+ * peak: the band's energy, integrated backwards (Schroeder) down to where it meets the noise (less
+ * the noise), and the slope of a straight line fitted from -5 to -35 dB (T30), or to -25 dB (T20)
+ * where it doesn't fall that far, as the time to fall 60 dB. 0 where it doesn't fall 25 dB. In the
+ * bass a single measurement varies more (a few modes, not a dense tail): +-20% at 125 Hz. */
+void meas_rt(const float *ir, int n, float *rt);
 /* smooth a curve over a fraction of an octave (1/oct: 0 none), on power */
 void meas_smooth(const float *in, float *out, float oct);

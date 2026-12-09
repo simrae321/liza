@@ -64,12 +64,36 @@ int main(void)
         rec[i] = j >= 0 && j < MEAS_SWEEP_N ? sw[j] : 0;
     }
     meas_analyse(sw, rec, MEAS_REC_N, &r, NULL);
+    printf("clean: the impulse response kept: its peak %.3f at %d (an impulse, band-limited to 18 Hz - 21 kHz), 10 before it %+.4f\n",
+           r.ir[MEAS_IR_PRE], MEAS_IR_PRE, r.ir[MEAS_IR_PRE - 10]);
+    CHECK(r.ir[MEAS_IR_PRE] > 0.8f && r.ir[MEAS_IR_PRE] < 1.0f && fabsf(r.ir[MEAS_IR_PRE - 10]) < 0.05f);
     printf("clean: 1 kHz %+.2f dB, H2 at 300 Hz %+.1f dB, THD at 1 kHz %+.1f dB\n", r.resp[idx(1000)], r.h2[k] - r.resp[k], r.thd[idx(1000)] - r.resp[idx(1000)]);
     CHECK(fabsf(r.resp[idx(1000)]) < 0.05f && r.h2[k] - r.resp[k] < -90 && r.thd[idx(1000)] - r.resp[idx(1000)] < -90);
     /* silence: too quiet */
     for (int i = 0; i < MEAS_REC_N; i++) { seed = seed * 1664525u + 1013904223u; rec[i] = 1e-3f * ((float)(seed >> 8) / 8388608.0f - 1); }
     CHECK(meas_analyse(sw, rec, MEAS_REC_N, &r, NULL) == MEAS_QUIET);
     printf("silence: peak to noise %.0f dB: too quiet\n", r.snr_db);
+    /* reverberation time: a room made of a direct sound and a tail of noise dying away exponentially,
+     * over a floor of noise; RT60 0.5 s, then 0.25 s */
+    for (int run = 0; run < 2; run++) {
+        const float want = run ? 0.25f : 0.5f;
+        static float ir[MEAS_RT_LEN];
+        for (int i = 0; i < MEAS_RT_LEN; i++) ir[i] = 0;
+        ir[0] = 1;
+        unsigned sd = 5;
+        for (int i = 1; i < MEAS_RT_LEN; i++) {           /* the tail: noise dying away */
+            sd = sd * 1664525u + 1013904223u;
+            ir[i] += 0.05f * expf(-6.9078f * (float)i / MEAS_RATE / want) * ((float)(sd >> 8) / 8388608.0f - 1);
+        }
+        for (int i = 0; i < MEAS_RT_LEN; i++) { sd = sd * 1664525u + 1013904223u; ir[i] += 1e-5f * ((float)(sd >> 8) / 8388608.0f - 1); }
+        float rt[MEAS_RT_BANDS];
+        meas_rt(ir, MEAS_RT_LEN, rt);
+        printf("reverberation time (want %.2f s):", (double)want);
+        for (int b = 0; b < MEAS_RT_BANDS; b++) printf(" %g Hz %.3f;", (double)MEAS_RT_FC[b], (double)rt[b]);
+        printf("\n");
+        for (int b = 0; b < MEAS_RT_BANDS; b++)        /* (the bass varies more: few modes in a short, narrow band) */
+            CHECK(fabsf(rt[b] - want) < (b == 0 ? 0.3f : b == 1 ? 0.15f : 0.1f) * want);
+    }
     /* smoothing: a notch is filled in by 1/3 octave */
     static float c[MEAS_PTS], s3[MEAS_PTS];
     for (int i = 0; i < MEAS_PTS; i++) c[i] = (i == 500) ? -30 : 0;

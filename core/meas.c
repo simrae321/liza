@@ -28,6 +28,8 @@
 #define WIN_LEN  24000                           /* to 500 ms after */
 #define H_PRE    240                             /* a harmonic's window: 5 ms before its place */
 
+const float MEAS_RT_FC[MEAS_RT_BANDS] = { 125, 250, 500, 1000, 2000, 4000 };
+
 static float sweep_L(void) { return (float)MEAS_SWEEP_N / MEAS_RATE / logf(F2 / F1); }
 
 void meas_make_sweep(float *x, float amp)
@@ -172,6 +174,15 @@ int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, 
     for (int i = n0; i < n1; i++) { const float v = ir[i % MEAS_N]; ns += (double)v * v; }
     const float nrms = sqrtf((float)(ns / (n1 - n0)));
     r->snr_db = nrms > 0 ? 20 * log10f(pv / nrms) : 200;
+    for (int i = 0; i < MEAS_IR_N; i++) r->ir[i] = ir[((peak - MEAS_IR_PRE + i) % MEAS_N + MEAS_N) % MEAS_N];
+    {                                             /* reverberation time: 1 s from the peak */
+        float *seg = (float *)BIG_ALLOC(sizeof(float) * MEAS_RT_LEN);
+        if (seg) {
+            for (int i = 0; i < MEAS_RT_LEN; i++) seg[i] = ir[(peak + i) % MEAS_N];
+            meas_rt(seg, MEAS_RT_LEN, r->rt);
+            BIG_FREE(seg);
+        } else for (int b = 0; b < MEAS_RT_BANDS; b++) r->rt[b] = 0;
+    }
 
     z = BIG_ALLOC(sizeof(cpx_t) * (SPEC_N / 2 + 1));
     pw = BIG_ALLOC(sizeof(float) * SPEC_N / 2);
@@ -214,6 +225,67 @@ out:
     BIG_FREE(z);
     BIG_FREE(pw);
     return ret;
+}
+
+/* an octave band: two band-pass biquads (RBJ, 0 dB at the centre) in a row */
+typedef struct { float b0, b2, a1, a2, x1, x2, y1, y2; } bq_t;
+static void bq_bp(bq_t *q, float fc)
+{
+    const float w = 2 * (float)M_PI * fc / MEAS_RATE, al = sinf(w) / (2 * 1.414f), a0 = 1 + al;
+    *q = (bq_t){ al / a0, -al / a0, -2 * cosf(w) / a0, (1 - al) / a0, 0, 0, 0, 0 };
+}
+static inline float bq_run(bq_t *q, float x)
+{
+    const float y = q->b0 * x + q->b2 * q->x2 - q->a1 * q->y1 - q->a2 * q->y2;
+    q->x2 = q->x1; q->x1 = x; q->y2 = q->y1; q->y1 = y;
+    return y;
+}
+
+void meas_rt(const float *ir, int n, float *rt)
+{
+    for (int b = 0; b < MEAS_RT_BANDS; b++) rt[b] = 0;
+    if (n > MEAS_RT_LEN) n = MEAS_RT_LEN;
+    float *e = BIG_ALLOC(sizeof(float) * (size_t)n);     /* (192 KB: PSRAM, not the stack or internal RAM) */
+    if (!e) return;
+    const int blk = MEAS_RATE / 100;                     /* 10 ms blocks, to find where the decay meets the noise */
+    for (int b = 0; b < MEAS_RT_BANDS; b++) {
+        bq_t q1, q2;
+        bq_bp(&q1, MEAS_RT_FC[b]);
+        bq_bp(&q2, MEAS_RT_FC[b]);
+        for (int i = 0; i < n; i++) { const float y = bq_run(&q2, bq_run(&q1, ir[i])); e[i] = y * y; }
+        double ns = 0;                                    /* the noise: the last 30% */
+        const int n0 = n * 7 / 10;
+        for (int i = n0; i < n; i++) ns += e[i];
+        const float noise = (float)(ns / (n - n0));
+        int end = n0;                                     /* the decay's end: the first 10 ms within 3 dB of the noise */
+        for (int s = 0; s + blk <= n0; s += blk) {
+            double m = 0;
+            for (int i = s; i < s + blk; i++) m += e[i];
+            if (m / blk < 2 * noise) { end = s; break; }
+        }
+        double tot = 0;                                   /* Schroeder: what's left after each moment, less the noise */
+        for (int i = end - 1; i >= 0; i--) { tot += e[i] - noise; e[i] = tot > 0 ? (float)tot : 0; }
+        rt[b] = 0;
+        if (end < blk || e[0] <= 0) continue;
+        const float e0 = e[0], l5 = e0 * 0.316228f, l25 = e0 * 0.00316228f, l35 = e0 * 0.000316228f;
+        int t5 = -1, t25 = -1, t35 = -1;
+        for (int i = 0; i < end; i++) {
+            if (t5 < 0 && e[i] <= l5) t5 = i;
+            if (t25 < 0 && e[i] <= l25) t25 = i;
+            if (e[i] <= l35) { t35 = i; break; }
+        }
+        if (t5 < 0 || t25 <= t5) continue;
+        if (t35 > t25) t25 = t35;                         /* (T30 where it falls far enough: steadier) */
+        double sx = 0, sy = 0, sxx = 0, sxy = 0;          /* the best straight line through it, -5 to -25 (or -35) dB */
+        int c = 0;
+        for (int i = t5; i <= t25; i += 8) {
+            const double x = (double)i / MEAS_RATE, y = 10 * log10(e[i] / e0);
+            sx += x; sy += y; sxx += x * x; sxy += x * y; c++;
+        }
+        const double slope = (c * sxy - sx * sy) / (c * sxx - sx * sx);   /* dB a second (negative) */
+        if (slope < -1) rt[b] = (float)(-60.0 / slope);
+    }
+    BIG_FREE(e);
 }
 
 void meas_smooth(const float *in, float *out, float oct)

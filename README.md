@@ -28,6 +28,19 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
   - **Measure** starts one (it stops the Signal generator first); keep quiet for about 4 seconds.
     The button shows its progress, then a second or two of working out.
   - **Level** −30, −20 or −12 dBFS, and **Output** left, right or both.
+  - **Show: Resp. or IR.** The frequency response, or the chosen curve's **impulse response**: the
+    direct sound, then each reflection as a spike (every millisecond later is about 34 cm further).
+    - **Zoom:** 5, 20, 100 or 500 ms from 1 ms before the arrival (tap to step through). At 5-20 ms:
+      the speaker's own ringing and the first reflections; at 100-500 ms: the room dying away.
+    - **Scale:** dB (the energy-time curve, against the peak: reflections and the decay are easy to
+      see) or Linear.
+    - The line at the top gives the **reverberation time** (RT60) in octaves from 125 Hz to 4 kHz:
+      the energy left after each moment (Schroeder), less the noise, fitted from -5 to -35 dB (T30),
+      or -25 dB (T20) where it doesn't fall that far. "--" where it can't be read (headphones, or a
+      room too quiet against its noise). The bass bands vary more from one measurement to the next.
+    - **Tap a reflection** (a tap snaps to the nearest spike) for its time after the direct sound,
+      its level, and how much further it came.
+    - The response is worked out from all 500 ms of it (so in a room, the room's first half second).
   - **Smoothing:** none, 1/48, 1/24, 1/12, 1/6 or 1/3 octave (tap to step through).
   - **H2 H3** shows or hides the harmonics of the curve chosen, with the **noise floor** (grey,
     dotted) as the 2nd harmonic would read it. Where H2 or H3 runs along it, that part is room noise,
@@ -114,7 +127,8 @@ switching on fades in; noise is held at −12 dBFS.
 
 The measurement, of a simulated speaker (5 ms away, −6 dB, a roll-off at 5 kHz, a known 2nd and 3rd
 harmonic): its arrival, its response within 0.25 dB, H2 and H3 within 1 dB, the noise floor well
-below; a clean system shows no harmonics; silence is too quiet; smoothing.
+below; a clean system shows no harmonics and its impulse response is a clean spike; silence is too
+quiet; the reverberation time of a synthetic room (0.5 s, then 0.25 s); smoothing.
 
 ## The plan
 1. **Bars** (done).
