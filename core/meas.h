@@ -62,5 +62,12 @@ int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, 
  * where it doesn't fall that far, as the time to fall 60 dB. 0 where it doesn't fall 25 dB. In the
  * bass a single measurement varies more (a few modes, not a dense tail): +-20% at 125 Hz. */
 void meas_rt(const float *ir, int n, float *rt);
+/* Gating: the response from the kept impulse response, only its first win_ms after the arrival (so
+ * leaving out the reflections that come later). resp in dB on the grid, as r->resp. Returns the lowest
+ * frequency the window holds (1000 / win_ms Hz: below it the curve isn't the speaker alone), or -1 if
+ * there wasn't the memory. At 500 ms it's r->resp. */
+float meas_gate(const float *ir, float win_ms, float *resp);
+/* the first reflection, ms after the arrival (1 to 50 ms), from the kept impulse response; 0 if none */
+float meas_first_reflection(const float *ir);
 /* smooth a curve over a fraction of an octave (1/oct: 0 none), on power */
 void meas_smooth(const float *in, float *out, float oct);

@@ -94,6 +94,46 @@ int main(void)
         for (int b = 0; b < MEAS_RT_BANDS; b++)        /* (the bass varies more: few modes in a short, narrow band) */
             CHECK(fabsf(rt[b] - want) < (b == 0 ? 0.3f : b == 1 ? 0.15f : 0.1f) * want);
     }
+    /* gating: a speaker (a 2nd-order roll-off at 80 Hz and a gentle one at 8 kHz) with a reflection 3 ms
+     * later at half; the room response has the reflection's comb (dips 9.5 dB deep, every 333 Hz), the
+     * gated one doesn't; the reflection found at 3 ms; at 500 ms the gate is the room response */
+    {
+        static float sw2[MEAS_SWEEP_N], rec2[MEAS_REC_N], d[MEAS_REC_N];
+        static meas_result_t g;
+        meas_make_sweep(sw2, 0.1f);
+        const float h = expf(-2 * (float)M_PI * 80 / MEAS_RATE), lp = 1 - expf(-2 * (float)M_PI * 8000 / MEAS_RATE);
+        float h1 = 0, h2 = 0, p1 = 0, p2 = 0, y2 = 0;
+        for (int i = 0; i < MEAS_REC_N; i++) {
+            const int j = i - MEAS_PRE - 200;
+            const float x = j >= 0 && j < MEAS_SWEEP_N ? sw2[j] : 0;
+            const float o1 = h * (h1 + x - p1); p1 = x; h1 = o1;
+            const float o2 = h * (h2 + o1 - p2); p2 = o1; h2 = o2;
+            y2 += lp * (o2 - y2);
+            d[i] = y2;
+        }
+        for (int i = 0; i < MEAS_REC_N; i++) rec2[i] = d[i] + (i >= 144 ? 0.5f * d[i - 144] : 0);
+        CHECK(meas_analyse(sw2, rec2, MEAS_REC_N, &g, NULL) == MEAS_OK);
+        const float fr = meas_first_reflection(g.ir);
+        static float gr[MEAS_PTS], rr[MEAS_PTS];
+        const float lo = meas_gate(g.ir, fr - 0.25f, gr);
+        meas_gate(g.ir, 500, rr);
+        float rmin = 100, rmax = -100, gmin = 100, gmax = -100, same = 0;   /* 1-4 kHz: the room's ripple, the gate's */
+        for (int i = idx(1000); i <= idx(4000); i++) {
+            rmin = fminf(rmin, g.resp[i]); rmax = fmaxf(rmax, g.resp[i]);
+            gmin = fminf(gmin, gr[i]); gmax = fmaxf(gmax, gr[i]);
+            same = fmaxf(same, fabsf(rr[i] - g.resp[i]));
+        }
+        printf("gating: first reflection at %.2f ms (want 3.00); gated at %.2f ms, the speaker alone above %.0f Hz\n", fr, fr - 0.25f, lo);
+        printf("  1-4 kHz: the room's response swings %.1f dB, the gated one %.1f dB; at 1 kHz %+.2f (want %+.2f); a 500 ms gate is the room's to %.3f dB\n",
+               rmax - rmin, gmax - gmin, gr[idx(1000)], 20 * log10f(lp / hypotf(1 - (1 - lp) * cosf(2 * (float)M_PI * 1000 / MEAS_RATE), (1 - lp) * sinf(2 * (float)M_PI * 1000 / MEAS_RATE))), same);
+        CHECK(fabsf(fr - 3.0f) < 0.1f && fabsf(lo - 1000 / (fr - 0.25f)) < 1 && rmax - rmin > 8 && gmax - gmin < 1.5f && same < 0.01f);
+        CHECK(fabsf(gr[idx(1000)] + 0.07f) < 0.5f);
+        /* no reflection (headphones): none found */
+        for (int i = 0; i < MEAS_REC_N; i++) rec2[i] = d[i];
+        meas_analyse(sw2, rec2, MEAS_REC_N, &g, NULL);
+        printf("  no reflection: %.2f (want 0)\n", meas_first_reflection(g.ir));
+        CHECK(meas_first_reflection(g.ir) == 0);
+    }
     /* smoothing: a notch is filled in by 1/3 octave */
     static float c[MEAS_PTS], s3[MEAS_PTS];
     for (int i = 0; i < MEAS_PTS; i++) c[i] = (i == 500) ? -30 : 0;
