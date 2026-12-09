@@ -29,7 +29,9 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
     The button shows its progress, then a second or two of working out.
   - **Level** −30, −20 or −12 dBFS, and **Output** left, right or both.
   - **Smoothing:** none, 1/48, 1/24, 1/12, 1/6 or 1/3 octave (tap to step through).
-  - **H2 H3** shows or hides the harmonics of the curve chosen.
+  - **H2 H3** shows or hides the harmonics of the curve chosen, with the **noise floor** (grey,
+    dotted) as the 2nd harmonic would read it. Where H2 or H3 runs along it, that part is room noise,
+    not distortion (measure louder to lift the sweep above it); the readout marks such a figure "<".
   - **Curves:** up to four are kept (until a restart; a fifth replaces the oldest), each in its own
     colour. Tap one to show it and choose it, tap the chosen one to hide it, hold one to delete it.
   - The line at the top: the curve's output and level, the **arrival** (from the sweep leaving to it
@@ -111,8 +113,8 @@ switching on fades in; noise is held at −12 dBFS.
     cc -O2 -Wall -I../core meas_test.c ../core/meas.c ../core/cfft.c -lm -o meas_test && ./meas_test
 
 The measurement, of a simulated speaker (5 ms away, −6 dB, a roll-off at 5 kHz, a known 2nd and 3rd
-harmonic): its arrival, its response within 0.25 dB, H2 and H3 within 1 dB; a clean system shows no
-harmonics; silence is too quiet; smoothing.
+harmonic): its arrival, its response within 0.25 dB, H2 and H3 within 1 dB, the noise floor well
+below; a clean system shows no harmonics; silence is too quiet; smoothing.
 
 ## The plan
 1. **Bars** (done).

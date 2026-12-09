@@ -52,6 +52,8 @@ int main(void)
     printf("at 300 Hz: H2 %+.1f dB (want -40.0), H3 %+.1f dB (want -46.0), THD %+.1f dB (%.2f%%; want %.2f%%)\n",
            d2, d3, dt, 100 * pow(10, dt / 20), 100 * sqrt(0.01 * 0.01 + 0.005 * 0.005));
     CHECK(fabsf(d2 + 40) < 1.0f && fabsf(d3 + 46) < 1.0f && fabsf(dt - 20 * log10f(sqrtf(1e-4f + 2.5e-5f))) < 1.0f);
+    printf("the noise floor at 300 Hz: %+.1f dB below the response (the noise was about -94 dBFS)\n", r.noise[k] - r.resp[k]);
+    CHECK(r.noise[k] - r.resp[k] < -60 && r.h2[k] > r.noise[k] + 20 && r.noise[idx(15000)] == MEAS_NONE);
     const int k2 = idx(2000);
     printf("at 2 kHz: H2 %+.1f dB, H3 %+.1f dB (the roll-off takes a little off them)\n", r.h2[k2] - r.resp[k2], r.h3[k2] - r.resp[k2]);
     CHECK(fabsf(r.h2[k2] - r.resp[k2] + 40 - (onepole_db(4000, a) - onepole_db(2000, a))) < 1.0f);

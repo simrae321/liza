@@ -16,7 +16,8 @@
  *   [Measure]  Level [-30][-20][-12]  Output [L][R][Both]  Smoothing [1/6 oct]  [Dist.]  Curves [1][2][3][4]
  *
  * It draws the frequency response (dB against the sweep), and with Dist. the 2nd and 3rd harmonics of
- * the curve last chosen, at the fundamental's frequency (so 40 dB below the response is 1%). Up to four
+ * the curve last chosen, at the fundamental's frequency (so 40 dB below the response is 1%), over the
+ * noise floor (dotted) as the 2nd harmonic would read it: where they're near it, they're noise. Up to four
  * curves are kept (until a restart); a fifth replaces the oldest. Tap a curve's button to show or hide
  * it (and choose it); hold it to delete it. Tap the graph for a readout: frequency, level, and the
  * harmonics in %.
@@ -281,6 +282,7 @@ static void draw_line(void)
 #define MCURVES 4
 #define C_H2 0x63B3ED                           /* the 2nd harmonic: blue */
 #define C_H3 0x68D391                           /* the 3rd: green */
+#define C_NOISE 0x8A949E                        /* the noise floor: grey, dotted */
 static const uint32_t MCOL[MCURVES] = { C_ACCENT, 0x4FD1C5, 0xF6AD55, 0xF687B3 };
 static meas_result_t *s_m[MCURVES], *s_msm[MCURVES];   /* each curve as measured, and smoothed (PSRAM) */
 static bool s_mused[MCURVES], s_mvis[MCURVES];
@@ -290,7 +292,7 @@ static bool s_mdist = true;
 static const int MLEVELS[3] = { -30, -20, -12 };
 static const float MSMOOTH[6] = { 0, 1.0f / 48, 1.0f / 24, 1.0f / 12, 1.0f / 6, 1.0f / 3 };
 static const char *const MSMOOTH_N[6] = { "None", "1/48 oct", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct" };
-static lv_obj_t *s_mbtn, *s_mlb[3], *s_mob[3], *s_msmb, *s_mdb, *s_mcb[MCURVES], *s_minfo, *s_lh2, *s_lh3;
+static lv_obj_t *s_mbtn, *s_mlb[3], *s_mob[3], *s_msmb, *s_mdb, *s_mcb[MCURVES], *s_minfo, *s_lh2, *s_lh3, *s_lnz;
 
 static void meas_resmooth(int i)
 {
@@ -299,6 +301,7 @@ static void meas_resmooth(int i)
     meas_smooth(s_m[i]->h2, s_msm[i]->h2, o);
     meas_smooth(s_m[i]->h3, s_msm[i]->h3, o);
     meas_smooth(s_m[i]->thd, s_msm[i]->thd, o);
+    meas_smooth(s_m[i]->noise, s_msm[i]->noise, o);
 }
 
 static void meas_scale(void)                    /* the top: 5 dB or more above the loudest curve shown, to 10 dB */
@@ -310,11 +313,11 @@ static void meas_scale(void)                    /* the top: 5 dB or more above t
     s_mspan = s_mdist ? 80 : 50;
 }
 
-static void meas_curve(const float *c, uint16_t col, int thick)
+static void meas_curve(const float *c, uint16_t col, int thick, bool dotted)
 {
     int prev = -1;
     for (int x = 0; x < GW; x++) {
-        if (c[x] <= MEAS_NONE) { prev = -1; continue; }
+        if (c[x] <= MEAS_NONE || (dotted && (x & 4))) { prev = -1; continue; }
         const int y = my_of(c[x]), q = prev < 0 ? y : prev;
         rect(x, (y < q ? y : q), x + 1, (y < q ? q : y) + thick, col);
         prev = y;
@@ -339,17 +342,18 @@ static void draw_meas(void)
     }
     for (int n = 0; n <= s_mcount; n++)         /* oldest first; the chosen one last */
         for (int i = 0; i < MCURVES; i++)
-            if (s_mused[i] && s_mvis[i] && s_mno[i] == n && i != s_msel) meas_curve(s_msm[i]->resp, px(MCOL[i]), 2);
+            if (s_mused[i] && s_mvis[i] && s_mno[i] == n && i != s_msel) meas_curve(s_msm[i]->resp, px(MCOL[i]), 2, false);
     const bool sel = s_msel >= 0 && s_mused[s_msel] && s_mvis[s_msel];
     if (sel) {
         if (s_mdist) {
-            meas_curve(s_msm[s_msel]->h3, px(C_H3), 1);
-            meas_curve(s_msm[s_msel]->h2, px(C_H2), 1);
+            meas_curve(s_msm[s_msel]->noise, px(C_NOISE), 1, true);
+            meas_curve(s_msm[s_msel]->h3, px(C_H3), 1, false);
+            meas_curve(s_msm[s_msel]->h2, px(C_H2), 1, false);
         }
-        meas_curve(s_msm[s_msel]->resp, px(MCOL[s_msel]), 2);
+        meas_curve(s_msm[s_msel]->resp, px(MCOL[s_msel]), 2, false);
     }
-    if (s_mdist && sel) { lv_obj_remove_flag(s_lh2, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_lh3, LV_OBJ_FLAG_HIDDEN); }
-    else { lv_obj_add_flag(s_lh2, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_lh3, LV_OBJ_FLAG_HIDDEN); }
+    lv_obj_t *const lg[3] = { s_lh2, s_lh3, s_lnz };
+    for (int i = 0; i < 3; i++) { if (s_mdist && sel) lv_obj_remove_flag(lg[i], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(lg[i], LV_OBJ_FLAG_HIDDEN); }
     if (s_mark >= 0) {
         const uint16_t pk = px(C_TEXT);
         for (int y = 0; y < GH; y += 6) rect(s_mark, y, s_mark + 1, y + 3, pk);
@@ -374,8 +378,10 @@ static bool meas_readout(void)                  /* the readout for the chosen cu
     if (m->h2[s_mark] > MEAS_NONE) {
         const float p2 = 100 * powf(10, (m->h2[s_mark] - l) / 20), p3 = m->h3[s_mark] > MEAS_NONE ? 100 * powf(10, (m->h3[s_mark] - l) / 20) : -1;
         const float pt = 100 * powf(10, (m->thd[s_mark] - l) / 20);
-        n += snprintf(b + n, sizeof(b) - (size_t)n, "   H2 %.2f%%", (double)p2);
-        if (p3 >= 0) n += snprintf(b + n, sizeof(b) - (size_t)n, "  H3 %.2f%%", (double)p3);
+        const float nz = m->noise[s_mark];       /* (within 6 dB of the noise floor: mostly noise, "<") */
+        const bool n2 = nz > MEAS_NONE && m->h2[s_mark] < nz + 6, n3 = nz > MEAS_NONE && m->h3[s_mark] < nz + 6;
+        n += snprintf(b + n, sizeof(b) - (size_t)n, "   H2 %s%.2f%%", n2 ? "<" : "", (double)p2);
+        if (p3 >= 0) n += snprintf(b + n, sizeof(b) - (size_t)n, "  H3 %s%.2f%%", n3 ? "<" : "", (double)p3);
         snprintf(b + n, sizeof(b) - (size_t)n, "  THD %.2f%%", (double)pt);
     }
     if (strcmp(b, lv_label_get_text(s_read))) lv_label_set_text(s_read, b);
@@ -1061,8 +1067,9 @@ void ui_start(void)
         lv_obj_set_style_pad_all(s_minfo, 6, 0);
         lv_obj_set_style_radius(s_minfo, 6, 0);
         lv_obj_remove_flag(s_minfo, LV_OBJ_FLAG_CLICKABLE);
-        s_lh2 = kit_text(scr, GX + GW - 110, GY + 30, &lv_font_montserrat_16, C_H2, "H2");
-        s_lh3 = kit_text(scr, GX + GW - 60, GY + 30, &lv_font_montserrat_16, C_H3, "H3");
+        s_lh2 = kit_text(scr, GX + GW - 190, GY + 30, &lv_font_montserrat_16, C_H2, "H2");
+        s_lh3 = kit_text(scr, GX + GW - 150, GY + 30, &lv_font_montserrat_16, C_H3, "H3");
+        s_lnz = kit_text(scr, GX + GW - 110, GY + 30, &lv_font_montserrat_16, C_NOISE, "noise");
     }
     {                                                   /* the spectrogram's time along the bottom (set in draw_scale), and its colour key */
         s_time[0] = kit_text(scr, GX, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "");

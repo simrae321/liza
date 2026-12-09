@@ -48,19 +48,62 @@ void meas_make_sweep(float *x, float amp)
     }
 }
 
+/* Real FFTs of n points, done as an n/2-point complex FFT of the samples taken in pairs (f made for n
+ * points: its twiddles serve both). Half the work and half the memory of a complex FFT of n. */
+static inline cpx_t cmul(cpx_t a, cpx_t b) { return (cpx_t){ a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re }; }
+static inline cpx_t cconj(cpx_t a) { return (cpx_t){ a.re, -a.im }; }
+static inline cpx_t tw_at(const cpx_t *tw, int k, int h) { return k < h ? tw[k] : (cpx_t){ -1, 0 }; }
+
+/* z: n real samples, packed as n/2 complex (with room for one more); after: the bins 0..n/2 */
+static void rfft(cfft_t *f, cpx_t *z, int n, void (*yield)(void))
+{
+    const int h = n / 2;
+    const cpx_t *tw = cfft_twiddles(f);
+    cfft_run_m(f, z, h, false, yield);
+    z[h] = z[0];
+    for (int k = 0; k <= h / 2; k++) {
+        const int m = h - k;
+        const cpx_t a = z[k], b = z[m];
+        const cpx_t e = { (a.re + b.re) * 0.5f, (a.im - b.im) * 0.5f };     /* (a + b*) / 2: the even samples' */
+        const cpx_t o = { (a.im + b.im) * 0.5f, (b.re - a.re) * 0.5f };     /* (a - b*) / 2j: the odd samples' */
+        const cpx_t ok = cmul(tw_at(tw, k, h), o), om = cmul(tw_at(tw, m, h), cconj(o));
+        z[k] = (cpx_t){ e.re + ok.re, e.im + ok.im };
+        if (m != k) z[m] = (cpx_t){ e.re + om.re, -e.im + om.im };
+    }
+}
+
+/* the bins 0..n/2 of a real signal's spectrum back to its n samples (packed in z, scaled by 1/n) */
+static void irfft(cfft_t *f, cpx_t *z, int n, void (*yield)(void))
+{
+    const int h = n / 2;
+    const cpx_t *tw = cfft_twiddles(f);
+    for (int k = 0; k <= h / 2; k++) {
+        const int m = h - k;
+        const cpx_t A = z[k], B = z[m];
+        const cpx_t e = { (A.re + B.re) * 0.5f, (A.im - B.im) * 0.5f };     /* (A + B*) / 2 */
+        const cpx_t d = { (A.re - B.re) * 0.5f, (A.im + B.im) * 0.5f };     /* (A - B*) / 2 */
+        const cpx_t ok = cmul(d, cconj(tw_at(tw, k, h)));                     /* the odd samples', at k */
+        const cpx_t om = cmul((cpx_t){ -d.re, d.im }, cconj(tw_at(tw, m, h))); /* (B - A*) / 2, at m */
+        z[k] = (cpx_t){ e.re - ok.im, e.im + ok.re };                         /* even + j odd */
+        if (m != k) z[m] = (cpx_t){ e.re - om.im, -e.im + om.re };
+    }
+    cfft_run_m(f, z, h, true, yield);                                         /* (scaled by 1/h: right for n) */
+}
+
 /* the power spectrum (SPEC_N/2 bins) of len samples of the impulse response from 'start' (taken
  * round the end, as the deconvolution is circular), faded in over fin and out over its last quarter */
 static void window_spec(cfft_t *f, cpx_t *z, float *pw, const float *ir, int start, int len, int fin, void (*yield)(void))
 {
-    memset(z, 0, sizeof(cpx_t) * SPEC_N);
+    float *x = (float *)z;
+    memset(z, 0, sizeof(cpx_t) * (SPEC_N / 2 + 1));
     const int fout = len / 4;
     for (int i = 0; i < len && i < SPEC_N; i++) {
         float w = 1;
         if (i < fin) w = 0.5f - 0.5f * cosf((float)M_PI * (float)i / (float)fin);
         if (i > len - fout) w = 0.5f - 0.5f * cosf((float)M_PI * (float)(len - i) / (float)fout);
-        z[i].re = ir[((start + i) % MEAS_N + MEAS_N) % MEAS_N] * w;
+        x[i] = ir[((start + i) % MEAS_N + MEAS_N) % MEAS_N] * w;
     }
-    cfft_run(f, z, false, yield);
+    rfft(f, z, SPEC_N, yield);
     for (int k = 0; k < SPEC_N / 2; k++) pw[k] = z[k].re * z[k].re + z[k].im * z[k].im;
 }
 
@@ -88,37 +131,37 @@ static float db(float p) { return p > 1e-20f ? 10 * log10f(p) : MEAS_NONE; }
 int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, void (*yield)(void))
 {
     int ret = MEAS_NOMEM;
+    const int H = MEAS_N / 2;
     cfft_t *F = cfft_new(MEAS_N), *S = cfft_new(SPEC_N);
-    cpx_t *Y = BIG_ALLOC(sizeof(cpx_t) * MEAS_N), *X = BIG_ALLOC(sizeof(cpx_t) * MEAS_N);
-    float *ir = NULL, *pw = NULL;
+    cpx_t *Y = BIG_ALLOC(sizeof(cpx_t) * (H + 1)), *X = BIG_ALLOC(sizeof(cpx_t) * (H + 1));
+    float *pw = NULL;
     cpx_t *z = NULL;
     if (!F || !S || !Y || !X) goto out;
 
+    float *y = (float *)Y, *x = (float *)X;       /* the recording and the sweep, zero-padded, as reals */
     r->rec_peak = 0;
     for (int i = 0; i < MEAS_N; i++) {
         const float v = i < n ? rec[i] : 0;
-        Y[i].re = v; Y[i].im = 0;
+        y[i] = v;
         if (fabsf(v) > r->rec_peak) r->rec_peak = fabsf(v);
-        X[i].re = i < MEAS_SWEEP_N ? sweep[i] : 0; X[i].im = 0;
+        x[i] = i < MEAS_SWEEP_N ? sweep[i] : 0;
     }
-    cfft_run(F, Y, false, yield);
-    cfft_run(F, X, false, yield);
+    rfft(F, Y, MEAS_N, yield);
+    rfft(F, X, MEAS_N, yield);
     float xmax = 0;
-    for (int i = 0; i < MEAS_N; i++) { const float p = X[i].re * X[i].re + X[i].im * X[i].im; if (p > xmax) xmax = p; }
+    for (int i = 0; i <= H; i++) { const float p = X[i].re * X[i].re + X[i].im * X[i].im; if (p > xmax) xmax = p; }
     const float eps = xmax * 1e-6f, bin = (float)MEAS_RATE / MEAS_N;
-    for (int i = 0; i < MEAS_N; i++) {
-        const int k = i <= MEAS_N / 2 ? i : MEAS_N - i;
+    for (int k = 0; k <= H; k++) {               /* H = Y.conj(X) / (|X|^2 + e), in the sweep's band */
         const float f = (float)k * bin;
-        if (f < 18.0f || f > 21000.0f) { Y[i].re = Y[i].im = 0; continue; }
-        const float xr = X[i].re, xi = X[i].im, d = xr * xr + xi * xi + eps, yr = Y[i].re, yi = Y[i].im;
-        Y[i].re = (yr * xr + yi * xi) / d;
-        Y[i].im = (yi * xr - yr * xi) / d;
+        if (f < 18.0f || f > 21000.0f) { Y[k].re = Y[k].im = 0; continue; }
+        const float xr = X[k].re, xi = X[k].im, d = xr * xr + xi * xi + eps, yr = Y[k].re, yi = Y[k].im;
+        Y[k].re = (yr * xr + yi * xi) / d;
+        Y[k].im = (yi * xr - yr * xi) / d;
     }
     BIG_FREE(X); X = NULL;
-    cfft_run(F, Y, true, yield);                  /* the impulse response */
+    irfft(F, Y, MEAS_N, yield);                   /* the impulse response, in place */
     cfft_free(F); F = NULL;
-    ir = (float *)Y;                              /* (its real parts, packed into the same memory) */
-    for (int i = 0; i < MEAS_N; i++) ir[i] = Y[i].re;
+    const float *ir = y;
 
     int peak = 0;
     float pv = 0;
@@ -130,7 +173,7 @@ int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, 
     const float nrms = sqrtf((float)(ns / (n1 - n0)));
     r->snr_db = nrms > 0 ? 20 * log10f(pv / nrms) : 200;
 
-    z = BIG_ALLOC(sizeof(cpx_t) * SPEC_N);
+    z = BIG_ALLOC(sizeof(cpx_t) * (SPEC_N / 2 + 1));
     pw = BIG_ALLOC(sizeof(float) * SPEC_N / 2);
     if (!z || !pw) goto out;
     window_spec(S, z, pw, ir, peak - WIN_PRE, WIN_PRE + WIN_LEN, WIN_PRE, yield);
@@ -139,10 +182,12 @@ int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, 
     const float L = sweep_L() * MEAS_RATE;        /* (in samples) */
     static float thd_p[MEAS_PTS];
     for (int i = 0; i < MEAS_PTS; i++) thd_p[i] = 0;
+    int len2 = 0;
     for (int k = 2; k <= 5; k++) {
         const float d = L * logf((float)k), dprev = L * logf((float)(k - 1));
         int len = (int)(0.8f * (d - dprev));
         if (len > MEAS_RATE / 4) len = MEAS_RATE / 4;
+        if (k == 2) len2 = len;
         window_spec(S, z, pw, ir, peak - (int)lroundf(d) - H_PRE, H_PRE + len, H_PRE, yield);
         for (int i = 0; i < MEAS_PTS; i++) {
             const float g = (float)k * MEAS_HZ(i);
@@ -153,6 +198,13 @@ int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, 
         }
     }
     for (int i = 0; i < MEAS_PTS; i++) r->thd[i] = 2 * MEAS_HZ(i) <= 20000.0f ? db(thd_p[i]) : MEAS_NONE;
+    /* the noise floor, as the 2nd harmonic would read it: the same window, 0.6 s after the peak (where
+     * there's nothing but noise), read at twice each frequency */
+    window_spec(S, z, pw, ir, peak + MEAS_RATE * 6 / 10, H_PRE + len2, H_PRE, yield);
+    for (int i = 0; i < MEAS_PTS; i++) {
+        const float g = 2 * MEAS_HZ(i);
+        r->noise[i] = g <= 20000.0f ? db(power_at(pw, g)) : MEAS_NONE;
+    }
     ret = r->snr_db < 20 ? MEAS_QUIET : MEAS_OK;
 out:
     cfft_free(F);
