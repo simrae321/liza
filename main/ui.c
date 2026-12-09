@@ -6,7 +6,10 @@
  *      |  31 bars, one a third of an octave, 20 Hz to 20 kHz, with a peak mark each  |
  *  -90 |__|__|__|__|___________________________________________________________________|
  *        20 31.5   63  125  250  500   1k   2k   4k   8k  16k
- *   Response [Fast][Slow]  Weighting [Flat][A][C]  [Peaks][Clear]  [Freeze]  Range [60][90][120]
+ *   Response [Fast][Slow]  Weighting [Flat][A][C]  [Peaks][Clear]  [Freeze]  Range [60][90][120]  Analysis [16k, 23/s]
+ *
+ * Analysis opens a panel for the FFT's size (4096, 8192, 16384) and how often a new set is worked out
+ * (every 2048, 1024, 512 or 256 samples), with the load on the analysis's core.
  *
  * The line: the FFT's detail, a point a pixel across (RTA_LINE_PTS), 20 Hz to 20 kHz on a log scale,
  * shaded underneath, with its peak hold as a thin white line. Tap the graph for a marker and a readout
@@ -28,6 +31,7 @@
 #include "board.h"
 #include "rta.h"
 #include "mic.h"
+#include "analyser.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -63,6 +67,8 @@ static uint16_t s_pal[256];             /* a column's level (0..255) to its colo
 _Static_assert(RTA_ROWS == GH, "a spectrogram row a pixel");
 static int s_resp_v = RTA_FAST, s_wt_v = RTA_FLAT, s_range_v = 1;   /* range: 60, 90, 120 dB */
 static bool s_peaks_on = true, s_frozen;
+static lv_obj_t *s_an, *s_dlg, *s_dn[3], *s_dh[4], *s_dn_txt, *s_dh_txt, *s_load;
+static const int SIZES[3] = { 4096, 8192, 16384 }, HOPS[4] = { 2048, 1024, 512, 256 };
 static unsigned s_seen;
 
 static const int RANGES[3] = { 60, 90, 120 };
@@ -289,6 +295,14 @@ static void draw_scale(void)            /* the labels round the graph: dB and ba
     for (int k = 0; k < 12; k++) { if (sp) lv_obj_remove_flag(s_key[k], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(s_key[k], LV_OBJ_FLAG_HIDDEN); }
     if (sp) { lv_obj_remove_flag(s_key_lo, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_key_hi, LV_OBJ_FLAG_HIDDEN); }
     else { lv_obj_add_flag(s_key_lo, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_key_hi, LV_OBJ_FLAG_HIDDEN); }
+    if (sp) {                                   /* the time along the bottom, for the hop and rate in use */
+        const float span = (GW / 2) * (float)rta_hop() / (float)(g_rta_rate > 0 ? g_rta_rate : 48000);
+        char b[16];
+        snprintf(b, sizeof(b), "-%.*f s", span < 10 ? 1 : 0, (double)span);
+        lv_label_set_text(s_time[0], b);
+        snprintf(b, sizeof(b), "-%.*f s", span < 10 ? 1 : 0, (double)span / 2);
+        lv_label_set_text(s_time[1], b);
+    }
     if (sp) {                                   /* frequencies up the side */
         static const float fl[10] = { 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000 };
         for (int i = 0; i < 13; i++) {
@@ -382,6 +396,90 @@ static void draw_spec(void)
     lv_obj_invalidate(s_graph);
 }
 
+/* the analysis panel: the FFT's size and the hop */
+static int s_n_v = RTA_N_DEF, s_hop_v = RTA_HOP_DEF;
+
+static void show_analysis(void)
+{
+    const int rate = g_rta_rate > 0 ? g_rta_rate : 48000;
+    char b[96];
+    snprintf(b, sizeof(b), "FFT %dk, %.0f a second", s_n_v / 1024, (double)rate / s_hop_v);
+    lv_label_set_text(lv_obj_get_child(s_an, 0), b);
+    for (int i = 0; i < 3; i++) lit(s_dn[i], SIZES[i] == s_n_v);
+    for (int i = 0; i < 4; i++) {
+        lit(s_dh[i], HOPS[i] == s_hop_v);
+        const bool ok = rta_size_ok(s_n_v, HOPS[i]);
+        lv_obj_set_style_opa(s_dh[i], ok ? LV_OPA_COVER : LV_OPA_30, 0);
+        char t[32];
+        snprintf(t, sizeof(t), "%.0f/s", (double)rate / HOPS[i]);
+        lv_label_set_text(lv_obj_get_child(s_dh[i], 0), t);
+    }
+    snprintf(b, sizeof(b), "A bin every %.1f Hz; each set looks at the last %.0f ms", (double)rate / s_n_v, 1000.0 * s_n_v / rate);
+    lv_label_set_text(s_dn_txt, b);
+    snprintf(b, sizeof(b), "A new set every %d samples (%.1f ms)", s_hop_v, 1000.0 * s_hop_v / rate);
+    lv_label_set_text(s_dh_txt, b);
+}
+static void show_load(void)
+{
+    char b[96];
+    snprintf(b, sizeof(b), "Analysis load: %.0f%% of its core (about %.0f%% expected)", 100.0 * g_rta_load,
+             100.0 * rta_load_est(s_n_v, s_hop_v));
+    if (strcmp(b, lv_label_get_text(s_load))) lv_label_set_text(s_load, b);
+}
+static void set_analysis(int n, int hop)
+{
+    if (!rta_size_ok(n, hop)) {                 /* (a size too big for this hop: the next slower hop that fits) */
+        int h = hop;
+        while (h < n / 2 && !rta_size_ok(n, h)) h *= 2;
+        if (h > n / 2) h = n / 2;
+        hop = h;
+        if (!rta_size_ok(n, hop)) return;
+    }
+    s_n_v = n; s_hop_v = hop;
+    keep("fftn", n);
+    keep("hop", hop);
+    rta_size(n, hop);
+    show_analysis();
+    draw_scale();
+}
+static void dn_cb(lv_event_t *e) { set_analysis(SIZES[(int)(intptr_t)lv_event_get_user_data(e)], s_hop_v); }
+static void dh_cb(lv_event_t *e)
+{
+    const int h = HOPS[(int)(intptr_t)lv_event_get_user_data(e)];
+    if (rta_size_ok(s_n_v, h)) set_analysis(s_n_v, h);
+}
+static void an_cb(lv_event_t *e) { (void)e; show_analysis(); show_load(); lv_obj_remove_flag(s_dlg, LV_OBJ_FLAG_HIDDEN); }
+static void done_cb(lv_event_t *e) { (void)e; lv_obj_add_flag(s_dlg, LV_OBJ_FLAG_HIDDEN); }
+static void make_dialog(lv_obj_t *scr)
+{
+    s_dlg = kit_box(scr, 0, 0, 1024, 600, C_BG);
+    lv_obj_set_style_bg_opa(s_dlg, LV_OPA_70, 0);
+    lv_obj_add_flag(s_dlg, LV_OBJ_FLAG_CLICKABLE);      /* (taps don't reach what's under it) */
+    lv_obj_t *p = kit_box(s_dlg, 172, 90, 680, 400, C_PANEL);
+    lv_obj_set_style_radius(p, 12, 0);
+    lv_obj_set_style_border_width(p, 1, 0);
+    lv_obj_set_style_border_color(p, lv_color_hex(C_LINE), 0);
+    kit_text(p, 24, 18, &lv_font_montserrat_22, C_TEXT, "Analysis");
+    kit_text(p, 24, 74, &lv_font_montserrat_16, C_DIM, "FFT size");
+    for (int i = 0; i < 3; i++) {
+        char b[16];
+        snprintf(b, sizeof(b), "%d", SIZES[i]);
+        s_dn[i] = kit_button(p, 180 + i * 104, 62, 98, 46, b, dn_cb, (void *)(intptr_t)i);
+    }
+    s_dn_txt = kit_text(p, 180, 114, &lv_font_montserrat_12, C_DIM, "");
+    kit_text(p, 24, 162, &lv_font_montserrat_16, C_DIM, "New sets");
+    for (int i = 0; i < 4; i++) s_dh[i] = kit_button(p, 180 + i * 104, 150, 98, 46, "", dh_cb, (void *)(intptr_t)i);
+    s_dh_txt = kit_text(p, 180, 202, &lv_font_montserrat_12, C_DIM, "");
+    s_load = kit_text(p, 24, 244, &lv_font_montserrat_16, C_TEXT, "");
+    lv_obj_t *t = kit_text(p, 24, 276, &lv_font_montserrat_12, C_DIM,
+                           "A bigger FFT shows finer detail (most in the bass) but follows changes more slowly.\n"
+                           "More sets a second make the line and bars move more smoothly and the spectrogram\n"
+                           "scroll faster, for more work. Pairs over about half a core are greyed out.");
+    lv_obj_set_width(t, 632);
+    kit_button(p, 680 - 24 - 120, 400 - 24 - 50, 120, 50, "Done", done_cb, NULL);
+    lv_obj_add_flag(s_dlg, LV_OBJ_FLAG_HIDDEN);
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
@@ -391,6 +489,9 @@ static void tick_cb(lv_timer_t *t)
     if (mi.connected) snprintf(b, sizeof(b), "Mic: %s, %d kHz %d-bit", mi.name[0] ? mi.name : "USB", mi.rate / 1000, mi.bits);
     else snprintf(b, sizeof(b), "No microphone: plug one into USB-A");
     if (strcmp(b, lv_label_get_text(s_mic))) lv_label_set_text(s_mic, b);
+    if (!lv_obj_has_flag(s_dlg, LV_OBJ_FLAG_HIDDEN)) show_load();
+    static int last_rate;
+    if (g_rta_rate != last_rate) { last_rate = g_rta_rate; show_analysis(); draw_scale(); }   /* (the per-second figures) */
     if (s_frozen) return;
     rta_view_t v;
     rta_view(&v);
@@ -412,6 +513,10 @@ void ui_start(void)
     s_wt_v = kept("weight", RTA_FLAT);
     s_range_v = kept("range", 1);
     s_peaks_on = kept("peaks", 1) != 0;
+    s_n_v = kept("fftn", RTA_N_DEF);
+    s_hop_v = kept("hop", RTA_HOP_DEF);
+    if (!rta_size_ok(s_n_v, s_hop_v)) { s_n_v = RTA_N_DEF; s_hop_v = RTA_HOP_DEF; }
+    rta_size(s_n_v, s_hop_v);
     s_view = kept("view", 0);
     if (s_view < 0 || s_view > 2) s_view = 0;
     if (s_resp_v < 0 || s_resp_v > 1) s_resp_v = RTA_FAST;
@@ -490,36 +595,38 @@ void ui_start(void)
         lv_obj_set_style_text_align(s_hint, LV_TEXT_ALIGN_RIGHT, 0);
         lv_obj_remove_flag(s_hint, LV_OBJ_FLAG_CLICKABLE);
     }
-    {                                                   /* the spectrogram's time along the bottom, and its colour key */
-        const float span = (GW / 2) * (float)RTA_HOP / 48000.0f;   /* (seconds across, at 48 kHz) */
-        char b[16];
-        snprintf(b, sizeof(b), "-%.0f s", (double)span);
-        s_time[0] = kit_text(scr, GX, GY + GH + 6, &lv_font_montserrat_12, C_DIM, b);
-        snprintf(b, sizeof(b), "-%.0f s", (double)span / 2);
-        s_time[1] = kit_text(scr, GX + GW / 2 - 14, GY + GH + 6, &lv_font_montserrat_12, C_DIM, b);
+    {                                                   /* the spectrogram's time along the bottom (set in draw_scale), and its colour key */
+        s_time[0] = kit_text(scr, GX, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "");
+        s_time[1] = kit_text(scr, GX + GW / 2 - 14, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "");
         s_time[2] = kit_text(scr, GX + GW - 28, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "now");
         s_key_lo = kit_text(scr, 630, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "");
         for (int k = 0; k < 12; k++) s_key[k] = kit_box(scr, 668 + k * 14, GY + GH + 8, 14, 12, C_BG);
         s_key_hi = kit_text(scr, 668 + 12 * 14 + 6, GY + GH + 6, &lv_font_montserrat_12, C_DIM, "0 dB");
     }
 
-    const int y = 526, h = 56;                           /* the controls */
-    kit_text(scr, 16, y + 18, &lv_font_montserrat_16, C_DIM, "Response");
-    s_resp[0] = kit_button(scr, 106, y, 70, h, "Fast", resp_cb, (void *)(intptr_t)RTA_FAST);
-    s_resp[1] = kit_button(scr, 180, y, 70, h, "Slow", resp_cb, (void *)(intptr_t)RTA_SLOW);
-    kit_text(scr, 268, y + 18, &lv_font_montserrat_16, C_DIM, "Weighting");
+    const int y = 540, h = 46, ly = y - 18;              /* the controls, each group's name above it */
+    kit_text(scr, 16, ly, &lv_font_montserrat_12, C_DIM, "Response");
+    s_resp[0] = kit_button(scr, 16, y, 64, h, "Fast", resp_cb, (void *)(intptr_t)RTA_FAST);
+    s_resp[1] = kit_button(scr, 84, y, 64, h, "Slow", resp_cb, (void *)(intptr_t)RTA_SLOW);
+    kit_text(scr, 164, ly, &lv_font_montserrat_12, C_DIM, "Weighting");
     static const char *const wn[3] = { "Flat", "A", "C" };
-    for (int i = 0; i < 3; i++) s_wt[i] = kit_button(scr, 362 + i * 66, y, 62, h, wn[i], wt_cb, (void *)(intptr_t)i);
-    s_peaks = kit_button(scr, 572, y, 80, h, "Peaks", peaks_cb, NULL);
-    s_clear = kit_button(scr, 656, y, 72, h, "Clear", clear_cb, NULL);
-    s_freeze = kit_button(scr, 740, y, 90, h, "Freeze", freeze_cb, NULL);
-    kit_text(scr, 842, y - 2, &lv_font_montserrat_12, C_DIM, "Range (dB)");
+    static const int wx[3] = { 164, 226, 276 }, ww[3] = { 58, 46, 46 };
+    for (int i = 0; i < 3; i++) s_wt[i] = kit_button(scr, wx[i], y, ww[i], h, wn[i], wt_cb, (void *)(intptr_t)i);
+    kit_text(scr, 338, ly, &lv_font_montserrat_12, C_DIM, "Hold");
+    s_peaks = kit_button(scr, 338, y, 76, h, "Peaks", peaks_cb, NULL);
+    s_clear = kit_button(scr, 418, y, 66, h, "Clear", clear_cb, NULL);
+    s_freeze = kit_button(scr, 500, y, 82, h, "Freeze", freeze_cb, NULL);
+    kit_text(scr, 598, ly, &lv_font_montserrat_12, C_DIM, "Range (dB)");
     for (int i = 0; i < 3; i++) {
         char b[16];
         snprintf(b, sizeof(b), "%d", RANGES[i]);
-        s_range[i] = kit_button(scr, 842 + i * 56, y + 14, 52, h - 14, b, range_cb, (void *)(intptr_t)i);
+        s_range[i] = kit_button(scr, 598 + i * 56, y, 52, h, b, range_cb, (void *)(intptr_t)i);
     }
+    kit_text(scr, 780, ly, &lv_font_montserrat_12, C_DIM, "Analysis");
+    s_an = kit_button(scr, 780, y, 228, h, "", an_cb, NULL);
+    make_dialog(scr);
     show_settings();
+    show_analysis();
     if (s_view == 1) clear_spec(); else if (s_view != 2) draw_graph(NULL, NULL);
     lv_timer_create(tick_cb, 30, NULL);
 }
