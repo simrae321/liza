@@ -31,3 +31,8 @@ void gen_set(const gen_cfg_t *c);       /* from any task: taken up at the next b
 void gen_get(gen_cfg_t *c);
 /* n samples: the left and right outputs, and the signal itself (for a mono speaker output) */
 void gen_render(float *l, float *r, float *mono, int n);
+/* Play n samples of buf once (a measurement's sweep) instead of the generator, to 'out'; then silence
+ * until gen_play_stop. The generator's own signal waits meanwhile (stop it first: it would cut off). */
+void gen_play(const float *buf, int n, int out);
+int gen_play_pos(void);                 /* samples played so far */
+void gen_play_stop(void);

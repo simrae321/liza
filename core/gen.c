@@ -25,6 +25,17 @@ static float s_ph, s_dph;                        /* the sine */
 static unsigned s_rng = 22222;
 static float s_p[7];                             /* the pink filter */
 static float s_step;                             /* the gain's step per sample: the change over 20 ms */
+static const float *volatile s_pbuf;             /* a buffer being played (gen_play), or NULL */
+static volatile int s_pn, s_ppos, s_pout;
+
+void gen_play(const float *buf, int n, int out)
+{
+    s_pn = n; s_ppos = 0; s_pout = out;
+    __sync_synchronize();
+    s_pbuf = buf;
+}
+int gen_play_pos(void) { return s_ppos; }
+void gen_play_stop(void) { s_pbuf = NULL; }
 
 static void aim(float t)                          /* a new target, reached in 20 ms */
 {
@@ -62,6 +73,19 @@ static float scale_of(const gen_cfg_t *c)        /* sample scale for the level *
 
 void gen_render(float *l, float *r, float *mono, int n)
 {
+    const float *pb = s_pbuf;
+    if (pb) {                                    /* a measurement's sweep */
+        int p = s_ppos;
+        const int out = s_pout;
+        for (int i = 0; i < n; i++, p++) {
+            const float v = p < s_pn ? pb[p] : 0;
+            mono[i] = v;
+            l[i] = out & GEN_LEFT ? v : 0;
+            r[i] = out & GEN_RIGHT ? v : 0;
+        }
+        s_ppos = p;
+        return;
+    }
     if (s_seen != s_want_seq) {                  /* something new */
         s_seen = s_want_seq;
         const gen_cfg_t w = s_want;

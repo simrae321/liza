@@ -8,6 +8,7 @@
 #include "mic.h"
 #include "pcm.h"
 #include "rta.h"
+#include "measure.h"
 #include "usb_core.h"
 #include <inttypes.h>
 #include <string.h>
@@ -154,7 +155,11 @@ static void mic_task(void *arg)
             do {
                 n = 0;
                 if (uac_host_device_read(s_mic, s_buf, sizeof(s_buf), &n, 0) != ESP_OK) break;
-                if (n && g_rta_rate == s_info.rate) rta_feed(s_fbuf, pcm_to_float(s_buf, (int)n, s_sb, s_ch, s_fbuf, 1024));
+                if (n && g_rta_rate == s_info.rate) {
+                    const int m = pcm_to_float(s_buf, (int)n, s_sb, s_ch, s_fbuf, 1024);
+                    rta_feed(s_fbuf, m);
+                    measure_feed(s_fbuf, m, s_info.rate);   /* (only while a measurement records) */
+                }
             } while (n == sizeof(s_buf));
         } else if (m.ev == UAC_HOST_DRIVER_EVENT_DISCONNECTED) {
             ESP_LOGI(TAG, "the microphone was unplugged");
