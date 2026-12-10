@@ -246,19 +246,31 @@ bool ptest_load(const char *path, ptest_t *t)
     return ok;
 }
 
-bool ptest_log(const char *path, int serial, const ptest_result_t *res)
+bool ptest_log(const char *path, const char *serial, bool retest, const ptest_result_t *res)
 {
     FILE *f = fopen(path, "r");
     const bool fresh = f == NULL;
     if (f) fclose(f);
     f = fopen(path, "a");
     if (!f) return false;
-    if (fresh) fprintf(f, "unit,result,sensitivity_dB,sensitivity_ok,worst_shape_dB,worst_at_Hz,outside_from_Hz,outside_to_Hz,reason,woofer_polarity\n");
+    if (fresh) fprintf(f, "serial,result,sensitivity_dB,sensitivity_ok,worst_shape_dB,worst_at_Hz,outside_from_Hz,outside_to_Hz,reason,woofer_polarity,retest\n");
     char pol[16] = "";
     if (res->pol_checked) snprintf(pol, sizeof(pol), "%.2f", (double)res->pol_r);
-    fprintf(f, "%d,%s,%.2f,%s,%.2f,%.0f,%.0f,%.0f,\"%s\",%s\n", serial, res->pass ? "PASS" : "FAIL", (double)res->sens_dev,
-            res->sens_ok ? "yes" : "no", (double)res->worst_dev, (double)res->worst_hz, (double)res->bad_lo, (double)res->bad_hi, res->why, pol);
+    fprintf(f, "\"%s\",%s,%.2f,%s,%.2f,%.0f,%.0f,%.0f,\"%s\",%s,%s\n", serial, res->pass ? "PASS" : "FAIL", (double)res->sens_dev,
+            res->sens_ok ? "yes" : "no", (double)res->worst_dev, (double)res->worst_hz, (double)res->bad_lo, (double)res->bad_hi, res->why, pol, retest ? "yes" : "");
     return fclose(f) == 0;
+}
+
+bool ptest_log_has(const char *path, const char *serial)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char line[300], want[80];
+    snprintf(want, sizeof(want), "\"%s\",", serial);
+    bool found = false;
+    while (!found && fgets(line, sizeof(line), f)) found = !strncmp(line, want, strlen(want));
+    fclose(f);
+    return found;
 }
 
 int ptest_log_count(const char *path)

@@ -26,7 +26,8 @@
  * are the same for the standards and the units, so any inversion of theirs cancels.
  *
  * Tests are kept on the card (in liza/tests) as PRODUCT.lzt, with a log, PRODUCT_log.csv: a line a
- * unit tested. */
+ * unit tested, by its serial number (one tested again is marked a retest); and each unit's measurement
+ * in liza/tests/PRODUCT/SERIAL.lzm (and .txt), which Development's Files can't see but a PC can. */
 #pragma once
 #include <stdbool.h>
 #include "meas.h"
@@ -83,6 +84,8 @@ void ptest_check(const ptest_t *t, const float *curve, const float *polseg, ptes
 
 bool ptest_save(const char *path, const ptest_t *t);
 bool ptest_load(const char *path, ptest_t *t);
-/* a unit's line in the log (with a header line if the log is new); the number of units logged so far */
-bool ptest_log(const char *path, int serial, const ptest_result_t *res);
+/* a unit's line in the log (with a header line if the log is new); the number of units logged so far;
+ * whether a serial number is in it already */
+bool ptest_log(const char *path, const char *serial, bool retest, const ptest_result_t *res);
 int ptest_log_count(const char *path);
+bool ptest_log_has(const char *path, const char *serial);
