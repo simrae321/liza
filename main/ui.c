@@ -765,7 +765,7 @@ static void show_settings(void)
 {
     for (int i = 0; i < 4; i++) lit(s_tab[i], (int)(intptr_t)lv_obj_get_user_data(s_tab[i]) == s_view);
     if (s_view == 3) { lv_obj_add_flag(s_row_rta, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_row_meas, LV_OBJ_FLAG_HIDDEN); lv_obj_remove_flag(s_minfo, LV_OBJ_FLAG_HIDDEN); }
-    else { lv_obj_remove_flag(s_row_rta, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_row_meas, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_minfo, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_lh2, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_lh3, LV_OBJ_FLAG_HIDDEN); }
+    else { lv_obj_remove_flag(s_row_rta, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_row_meas, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_minfo, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_lh2, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_lh3, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(s_lnz, LV_OBJ_FLAG_HIDDEN); }
     const lv_opa_t bars_only = s_view == 1 ? LV_OPA_40 : LV_OPA_COVER;   /* (no meaning on the spectrogram) */
     lv_obj_set_style_opa(s_resp, bars_only, 0);
     lv_obj_set_style_opa(s_peaks, bars_only, 0);
