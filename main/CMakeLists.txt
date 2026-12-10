@@ -1,6 +1,6 @@
 # The firmware; the core (../core) is shared with the PC tests.
 idf_component_register(
-    SRCS "main.c" "board.c" "lv_mem_psram.c" "ui.c" "ui_prod.c" "ui_settings.c" "ui_kit.c" "usb_core.c" "mic.c" "analyser.c" "audio_out.c" "measure.c" "sd.c"
+    SRCS "main.c" "board.c" "lv_mem_psram.c" "ui.c" "ui_prod.c" "ui_settings.c" "ui_kit.c" "liza_logo.c" "usb_core.c" "mic.c" "analyser.c" "audio_out.c" "measure.c" "sd.c"
          "../core/fft.c" "../core/rta.c" "../core/pcm.c" "../core/gen.c" "../core/meas.c" "../core/cfft.c" "../core/mfile.c" "../core/ptest.c" "../core/cal.c"
     INCLUDE_DIRS "." "../core"
 )

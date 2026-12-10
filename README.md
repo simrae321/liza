@@ -4,6 +4,9 @@ A real-time spectrum analyser, signal generator and speaker/room measurer on the
 USB microphone (USB Audio Class 1, such as the Marantz MPM-1000U) in its USB-A port.
 
 ## The start page
+At power-on a splash screen shows LIZA and "Audio analysis at your fingertips" over a row of
+spectrum bars for 3 seconds, then fades to the start page (tap it to go straight there).
+
 Liza starts with a choice: **Development testing** (everything below: the analyser, the generator and
 the measurements) or **Production testing** (pass or fail against your standards), and **Settings**.
 Tap **LIZA** at the top left of any page to come back.
