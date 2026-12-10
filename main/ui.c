@@ -1574,6 +1574,63 @@ static void make_home(void)
     kit_text(s_home, 162, 500, &lv_font_montserrat_12, C_DIM, "Tap LIZA at the top left of any page to come back here.");
 }
 
+/* the splash: LIZA, the strapline and a spectrum's bars, faded in; then the start page (or at a tap) */
+extern const lv_image_dsc_t liza_logo;
+static lv_obj_t *s_splash;
+static void splash_end(void)
+{
+    if (!s_splash) return;
+    s_splash = NULL;                                    /* (once: the timer or a tap) */
+    lv_screen_load_anim(s_home, LV_SCR_LOAD_ANIM_FADE_IN, 400, 0, true);   /* (the splash freed after) */
+}
+static void splash_timer_cb(lv_timer_t *t) { (void)t; splash_end(); }
+static void splash_tap_cb(lv_event_t *e) { (void)e; splash_end(); }
+static void fade_cb(void *o, int32_t v) { lv_obj_set_style_opa(o, (lv_opa_t)v, 0); }
+static void show_splash(void)
+{
+    s_splash = lv_obj_create(NULL);
+    lv_obj_t *sc = s_splash;
+    lv_obj_set_style_bg_color(sc, lv_color_hex(C_BG), 0);
+    lv_obj_remove_flag(sc, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(sc, splash_tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *c = lv_obj_create(sc);                    /* (everything in one box, faded in together) */
+    lv_obj_remove_style_all(c);
+    lv_obj_set_size(c, 1024, 600);
+    lv_obj_remove_flag(c, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_t *logo = lv_image_create(c);
+    lv_image_set_src(logo, &liza_logo);
+    lv_obj_set_style_image_recolor(logo, lv_color_hex(C_ACCENT), 0);
+    lv_obj_set_style_image_recolor_opa(logo, LV_OPA_COVER, 0);
+    lv_obj_align(logo, LV_ALIGN_TOP_MID, 0, 120);
+    lv_obj_t *t = kit_text(c, 0, 262, &lv_font_montserrat_28, C_TEXT, "Audio analysis at your fingertips");
+    lv_obj_set_width(t, 1024);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+    /* a spectrum's 31 bars, as on the analyser: a gentle pink-noise slope with a little life in it */
+    static const int8_t hgt[31] = { 34, 46, 58, 66, 62, 70, 78, 72, 80, 86, 78, 70, 76, 84, 74, 66, 72, 80, 70,
+                                    62, 68, 74, 64, 56, 60, 52, 44, 48, 38, 30, 22 };
+    const int bw = 18, gap = 6, x0 = (1024 - (31 * (bw + gap) - gap)) / 2, base = 470;
+    for (int i = 0; i < 31; i++) {
+        lv_obj_t *b = kit_box(c, x0 + i * (bw + gap), base - hgt[i], bw, hgt[i], C_ACCENT);
+        lv_obj_set_style_radius(b, 3, 0);
+        lv_obj_set_style_bg_opa(b, (lv_opa_t)(90 + hgt[i]), 0);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    }
+    lv_obj_t *u = kit_text(c, 0, 540, &lv_font_montserrat_12, C_DIM, "Tap to start");
+    lv_obj_set_width(u, 1024);
+    lv_obj_set_style_text_align(u, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_opa(c, LV_OPA_TRANSP, 0);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, c);
+    lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
+    lv_anim_set_duration(&a, 600);
+    lv_anim_set_exec_cb(&a, fade_cb);
+    lv_anim_start(&a);
+    lv_screen_load(sc);
+    lv_timer_t *tm = lv_timer_create(splash_timer_cb, 3000, NULL);
+    lv_timer_set_repeat_count(tm, 1);
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
@@ -1822,5 +1879,5 @@ void ui_start(void)
     prod_build();
     s_prod_scr = prod_screen();
     make_home();
-    lv_screen_load(s_home);
+    show_splash();
 }
