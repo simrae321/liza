@@ -1,0 +1,63 @@
+/*
+ * SPDX-FileCopyrightText: 2026 S. Rae
+ * SPDX-License-Identifier: Apache-2.0
+ */
+/* Production testing: units measured against a reference made from one or more standards (known-good
+ * units), for their sensitivity and their frequency response.
+ *
+ * Each measurement becomes a curve the same way: the response through the test's window (the room's
+ * 500 ms, Auto: up to the first reflection, or a fixed time) and smoothed (a fraction of an octave).
+ *
+ * The reference: the standards' curves averaged (in dB), and how far each strays from that (the
+ * spread: so the tolerance can be set knowing how much good units differ).
+ *
+ * Sensitivity: the curve's mean level (in dB) over its band (300 Hz to 3 kHz to start with), against
+ * the reference's. Response: the curve, moved by that difference (so it's the shape that's checked,
+ * not where the microphone happened to be), against the reference, over the check's range: within
+ * the tolerance at every point. A unit passes if both do.
+ *
+ * Tests are kept on the card (in liza/tests) as PRODUCT.lzt, with a log, PRODUCT_log.csv: a line a
+ * unit tested. */
+#pragma once
+#include <stdbool.h>
+#include "meas.h"
+
+#define PT_TEXT 48
+#define PT_MAX_STD 10
+
+typedef struct {
+    char product[PT_TEXT];
+    int nstd;                           /* standards the reference is made from (1..PT_MAX_STD) */
+    int level_db, out;                  /* the sweep: dBFS; 1 left, 2 right, 3 both */
+    float win_ms;                       /* the window: 500 the room's, 0 Auto, or ms */
+    float smooth_oct;                   /* smoothing, octaves (0 none) */
+    float f_lo, f_hi, tol_db;           /* the response check: its range, and +- tolerance */
+    float s_lo, s_hi, s_tol_db;         /* the sensitivity: its band, and +- tolerance */
+    int have;                           /* standards measured so far */
+    float ref[MEAS_PTS];                /* the reference (mean) curve, dB; MEAS_NONE where there's none */
+    float spread[MEAS_PTS];             /* the standards' largest difference from it, dB */
+    float ref_sens;                     /* the reference's sensitivity, dB */
+} ptest_t;
+
+typedef struct {
+    bool pass, sens_ok, resp_ok;
+    float sens_dev;                     /* the unit's sensitivity against the reference, dB */
+    float worst_dev, worst_hz;          /* its largest difference in shape (after sens_dev), and where */
+    float bad_lo, bad_hi;               /* the range of frequencies outside the tolerance (0 if none) */
+    char why[128];                      /* a line for the screen: "Response 5.3 dB low at 2.5 kHz (out of limits 2.2 kHz to 2.8 kHz)" */
+} ptest_result_t;
+
+void ptest_defaults(ptest_t *t);
+/* a measurement into a test's curve (window, smoothing); false if there wasn't the memory */
+bool ptest_curve(const ptest_t *t, const meas_result_t *r, float *curve);
+float ptest_sens(const ptest_t *t, const float *curve);
+/* the reference from n standards' curves (n >= 1) */
+void ptest_build(ptest_t *t, const float *const *curves, int n);
+float ptest_spread_max(const ptest_t *t);           /* the standards' largest difference, over the check's range */
+void ptest_check(const ptest_t *t, const float *curve, ptest_result_t *res);
+
+bool ptest_save(const char *path, const ptest_t *t);
+bool ptest_load(const char *path, ptest_t *t);
+/* a unit's line in the log (with a header line if the log is new); the number of units logged so far */
+bool ptest_log(const char *path, int serial, const ptest_result_t *res);
+int ptest_log_count(const char *path);

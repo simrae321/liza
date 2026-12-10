@@ -1480,9 +1480,48 @@ static void measure_tick(void)                  /* the measurement's progress an
     show_meas();
 }
 
+/* ------------------------------------------------------------ the start page */
+static lv_obj_t *s_home, *s_dev, *s_prod_scr;
+static void go_dev_cb(lv_event_t *e) { (void)e; keep("mode", 0); lv_screen_load(s_dev); }
+static void go_prod_cb(lv_event_t *e) { (void)e; keep("mode", 1); prod_show(); }
+static void home_cb(lv_event_t *e) { (void)e; ui_home(); }
+void ui_home(void) { lv_screen_load(s_home); }
+static lv_obj_t *big_choice(lv_obj_t *scr, int y, const char *title, const char *what, lv_event_cb_t cb)
+{
+    lv_obj_t *b = kit_button(scr, 162, y, 700, 150, "", cb, NULL);
+    lv_obj_t *l = lv_obj_get_child(b, 0);
+    lv_label_set_text(l, title);
+    lv_obj_set_style_text_font(l, &lv_font_montserrat_28, 0);
+    lv_obj_align(l, LV_ALIGN_TOP_LEFT, 24, 28);
+    lv_obj_t *d = lv_label_create(b);
+    lv_label_set_text(d, what);
+    lv_obj_set_style_text_font(d, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(d, lv_color_hex(C_DIM), 0);
+    lv_obj_set_width(d, 640);
+    lv_obj_align(d, LV_ALIGN_TOP_LEFT, 24, 80);
+    return b;
+}
+static void make_home(void)
+{
+    s_home = lv_obj_create(NULL);
+    lv_obj_set_style_bg_color(s_home, lv_color_hex(C_BG), 0);
+    lv_obj_remove_flag(s_home, LV_OBJ_FLAG_SCROLLABLE);
+    kit_text(s_home, 162, 40, &lv_font_montserrat_28, C_ACCENT, "LIZA");
+    kit_text(s_home, 162, 80, &lv_font_montserrat_16, C_DIM, "Audio analyser and speaker test");
+    big_choice(s_home, 140, "Development testing",
+               "The analyser (bars, line, spectrogram), the signal generator, and measurements: response, "
+               "distortion, impulse response, reverberation, saved to the card.", go_dev_cb);
+    big_choice(s_home, 320, "Production testing",
+               "Make a reference from your standards (known-good units), then test units against it: "
+               "sensitivity and response, PASS or FAIL, logged to the card.", go_prod_cb);
+    kit_text(s_home, 162, 500, &lv_font_montserrat_12, C_DIM, "Tap LIZA at the top left of either to come back here.");
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     (void)t;
+    if (lv_screen_active() == s_prod_scr && s_prod_scr) { prod_tick(); return; }
+    if (lv_screen_active() != s_dev) return;    /* (the start page: nothing to do) */
     mic_info_t mi;
     mic_info(&mi);
     char b[96];
@@ -1543,10 +1582,16 @@ void ui_start(void)
     if (s_wt_v < 0 || s_wt_v > 2) s_wt_v = RTA_FLAT;
     if (s_range_v < 0 || s_range_v > 2) s_range_v = 1;
 
-    lv_obj_t *scr = lv_screen_active();
+    s_dev = lv_obj_create(NULL);
+    lv_obj_t *scr = s_dev;
     lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
     lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
-    kit_text(scr, 16, 16, &lv_font_montserrat_28, C_ACCENT, "LIZA");
+    {
+        lv_obj_t *lz = kit_text(scr, 16, 16, &lv_font_montserrat_28, C_ACCENT, "LIZA");   /* (tap: the start page) */
+        lv_obj_add_flag(lz, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_ext_click_area(lz, 12);
+        lv_obj_add_event_cb(lz, home_cb, LV_EVENT_CLICKED, NULL);
+    }
     s_mic = kit_text(scr, 120, 26, &lv_font_montserrat_16, C_DIM, "");
     lv_obj_set_width(s_mic, 400 - 120 - 6);
     lv_label_set_long_mode(s_mic, LV_LABEL_LONG_DOT);
@@ -1710,4 +1755,8 @@ void ui_start(void)
     show_meas();
     if (s_view == 1) clear_spec(); else if (s_view != 2) draw_graph(NULL, NULL);
     lv_timer_create(tick_cb, 30, NULL);
+    prod_build();
+    s_prod_scr = prod_screen();
+    make_home();
+    lv_screen_load(s_home);
 }

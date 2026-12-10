@@ -3,7 +3,45 @@
 A real-time spectrum analyser, signal generator and speaker/room measurer on the ESP32-P4 7" board (Waveshare ESP32-P4-WIFI6-Touch-LCD-7B), with a
 USB microphone (USB Audio Class 1, such as the Marantz MPM-1000U) in its USB-A port.
 
-## On the screen
+## The start page
+Liza starts with a choice: **Development testing** (everything below: the analyser, the generator and
+the measurements) or **Production testing** (pass or fail against your standards). Tap **LIZA** at
+the top left of either to come back.
+
+## Production testing
+For speakers and drivers: a reference made from your **standards** (known-good units), then each unit
+tested against it for **sensitivity** and **response**, with a big **PASS** or **FAIL**.
+
+**Setup** (the tab at the top right):
+- **Product:** its name (the on-screen keyboard), which names the files.
+- **Standards:** how many make the reference (1 to 10). **Measure standard 1 of N** for each in turn,
+  each in the same place as the units will be. The graph shows each standard, the reference (their
+  average, in white) and the tolerance (shaded). The line under the buttons says how far the
+  standards differ from their average, and warns if that's close to the tolerance. **Start again**
+  for a new reference.
+- **Level, Output** (L, R, Both), **Window** (Auto: up to the first reflection, Room, or 2 to 20 ms)
+  and **Smoothing** (none to 1/3 octave), as in Development's Measure view. A new window or smoothing
+  makes the reference again from the standards measured (a test loaded from the card has only its
+  reference: measure the standards again to change those two).
+- **Response:** the range checked (a third of an octave a step; 100 Hz to 10 kHz to start with) and
+  the tolerance (+-3 dB to start with, 0.5 dB a step).
+- **Sensitivity:** its band (315 Hz to 3.2 kHz) and tolerance (+-2 dB): the unit's mean level over the
+  band against the reference's.
+- **Save test** keeps it on the card, in `liza/tests`, as `PRODUCT.lzt`; **Load test** brings one back.
+
+**Test:**
+- **TEST** measures the unit in place (about 6 s), then **PASS** (green) or **FAIL** (red) with the
+  reason: "Sensitivity 4.0 dB low (limit +-2.0)", or "Response 5.3 dB low at 2.5 kHz (out of limits
+  2.2 kHz to 2.8 kHz)". The response is the unit's shape: its curve moved by its sensitivity
+  difference (so where the microphone happened to be doesn't fail it twice), against the band.
+- The unit's number, and how many passed and failed. Each unit goes into the log on the card,
+  `liza/tests/PRODUCT_log.csv` (a spreadsheet opens it): its number, PASS or FAIL, its sensitivity,
+  its largest difference in shape and where, the range outside the limits, and the reason.
+- The microphone's own colouring is in the standards and the units alike, so it cancels: an
+  uncalibrated microphone is fine here. What matters is putting each unit in exactly the same place
+  (a jig), and a quiet room, or the Auto window to leave the room out.
+
+## Development testing
 Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure**.
 - **31 bars**, one each third of an octave from 20 Hz to 20 kHz (the ISO centres), on a dB scale, with
   a **peak mark** on each (held for 2 s, then falling 20 dB a second). A bar turns red above −3 dBFS.
@@ -121,6 +159,8 @@ so it has that core to itself); it reports its share of the core in the log once
   FFT for it. `main/measure.c`: a measurement on the board (plays, records, analyses).
 - `core/mfile.c`: measurement files (save, load, list, the text and WAV exports). `main/sd.c`: the SD
   card (from Humble), mounted only while it's used.
+- `core/ptest.c`: production testing (the reference from the standards, the checks, the test files
+  and the log). `main/ui_prod.c`: its screens.
 - `core/gen.c`: the signal generator. `main/audio_out.c`: the sound output (from Humble).
 - `core/rta.c`: the bands, the line, the spectrogram's columns, weighting, smoothing and peak hold, fed by the microphone and read by the
   screen without locks.
@@ -161,6 +201,13 @@ reflection 3 ms later: found at 2.98 ms; the room's 10 dB ripple gone from the g
 
 The measurement files: saved and loaded back exactly; the text (one line a point) and the WAV; safe
 names; the list, sorted; removing one takes its three files; a file that isn't one is refused.
+
+    cc -O2 -Wall -I../core ptest_test.c ../core/ptest.c ../core/meas.c ../core/cfft.c -lm -o ptest_test && ./ptest_test
+
+Production testing: three standards make a reference (they differ by 0.7 dB); a unit 1 dB quieter but
+the same shape passes; 4 dB quieter fails on sensitivity; a 6 dB dip at 2.5 kHz and a 5 dB peak at
+150 Hz fail on response, each named; a dip below the range checked is ignored; the test file and the
+log.
 
 ## The plan
 1. **Bars** (done).
