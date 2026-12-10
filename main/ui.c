@@ -1485,6 +1485,7 @@ static void measure_tick(void)                  /* the measurement's progress an
 static lv_obj_t *s_home, *s_dev, *s_prod_scr;
 static void go_dev_cb(lv_event_t *e) { (void)e; keep("mode", 0); lv_screen_load(s_dev); }
 static void go_prod_cb(lv_event_t *e) { (void)e; keep("mode", 1); prod_show(); }
+static void go_settings_cb(lv_event_t *e) { (void)e; settings_show(); }
 static void home_cb(lv_event_t *e) { (void)e; ui_home(); }
 void ui_home(void) { lv_screen_load(s_home); }
 static lv_obj_t *big_choice(lv_obj_t *scr, int y, const char *title, const char *what, lv_event_cb_t cb)
@@ -1510,12 +1511,13 @@ static void make_home(void)
     kit_text(s_home, 162, 40, &lv_font_montserrat_28, C_ACCENT, "LIZA");
     kit_text(s_home, 162, 80, &lv_font_montserrat_16, C_DIM, "Audio analyser and speaker test");
     big_choice(s_home, 140, "Development testing",
-               "The analyser (bars, line, spectrogram), the signal generator, and measurements: response, "
-               "distortion, impulse response, reverberation, saved to the card.", go_dev_cb);
+               "The analyser, the signal generator, and measurements: response, distortion, impulse response "
+               "and reverberation, saved to the card.", go_dev_cb);
     big_choice(s_home, 320, "Production testing",
                "Make a reference from your standards (known-good units), then test units against it: "
                "sensitivity and response, PASS or FAIL, logged to the card.", go_prod_cb);
-    kit_text(s_home, 162, 500, &lv_font_montserrat_12, C_DIM, "Tap LIZA at the top left of either to come back here.");
+    kit_button(s_home, 702, 40, 160, 56, "Settings", go_settings_cb, NULL);
+    kit_text(s_home, 162, 500, &lv_font_montserrat_12, C_DIM, "Tap LIZA at the top left of any page to come back here.");
 }
 
 static void tick_cb(lv_timer_t *t)
@@ -1757,6 +1759,7 @@ void ui_start(void)
     show_meas();
     if (s_view == 1) clear_spec(); else if (s_view != 2) draw_graph(NULL, NULL);
     lv_timer_create(tick_cb, 30, NULL);
+    settings_build();
     prod_build();
     s_prod_scr = prod_screen();
     make_home();

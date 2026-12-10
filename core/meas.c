@@ -5,6 +5,7 @@
 /* Measuring with a sweep: see meas.h. */
 #include "meas.h"
 #include "cfft.h"
+#include "cal.h"
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
@@ -135,6 +136,8 @@ static float power_at(const float *pw, float hz)
 }
 
 static float db(float p) { return p > 1e-20f ? 10 * log10f(p) : MEAS_NONE; }
+/* the power at hz with the microphone's own level there taken off (cal.c; nothing with no calibration) */
+static float uncal(float p, float hz) { const float c = cal_db(hz); return c != 0 ? p * powf(10, -c / 10) : p; }
 
 int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, void (*yield)(void))
 {
@@ -194,7 +197,7 @@ int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, 
     pw = BIG_ALLOC(sizeof(float) * SPEC_N / 2);
     if (!z || !pw) goto out;
     window_spec(S, z, pw, ir, peak - WIN_PRE, WIN_PRE + WIN_LEN, WIN_PRE, yield);
-    for (int i = 0; i < MEAS_PTS; i++) r->resp[i] = db(power_at(pw, MEAS_HZ(i)));
+    for (int i = 0; i < MEAS_PTS; i++) r->resp[i] = db(uncal(power_at(pw, MEAS_HZ(i)), MEAS_HZ(i)));
 
     const float L = sweep_L() * MEAS_RATE;        /* (in samples) */
     static float thd_p[MEAS_PTS];
@@ -208,7 +211,7 @@ int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, 
         window_spec(S, z, pw, ir, peak - (int)lroundf(d) - H_PRE, H_PRE + len, H_PRE, yield);
         for (int i = 0; i < MEAS_PTS; i++) {
             const float g = (float)k * MEAS_HZ(i);
-            const float p = g <= 20000.0f ? power_at(pw, g) : 0;
+            const float p = g <= 20000.0f ? uncal(power_at(pw, g), g) : 0;   /* (a harmonic: the microphone at its own frequency) */
             if (g <= 20000.0f) thd_p[i] += p;
             if (k == 2) r->h2[i] = g <= 20000.0f ? db(p) : MEAS_NONE;
             if (k == 3) r->h3[i] = g <= 20000.0f ? db(p) : MEAS_NONE;
@@ -220,7 +223,7 @@ int meas_analyse(const float *sweep, const float *rec, int n, meas_result_t *r, 
     window_spec(S, z, pw, ir, peak + MEAS_RATE * 6 / 10, H_PRE + len2, H_PRE, yield);
     for (int i = 0; i < MEAS_PTS; i++) {
         const float g = 2 * MEAS_HZ(i);
-        r->noise[i] = g <= 20000.0f ? db(power_at(pw, g)) : MEAS_NONE;
+        r->noise[i] = g <= 20000.0f ? db(uncal(power_at(pw, g), g)) : MEAS_NONE;
     }
     ret = r->snr_db < 20 ? MEAS_QUIET : MEAS_OK;
 out:
@@ -304,7 +307,7 @@ float meas_gate(const float *ir, float win_ms, float *resp)
     float lo = -1;
     if (S && z && pw) {
         window_spec_n(S, z, pw, ir, MEAS_IR_N, 0, len, MEAS_IR_PRE, NULL);
-        for (int i = 0; i < MEAS_PTS; i++) resp[i] = db(power_at(pw, MEAS_HZ(i)));
+        for (int i = 0; i < MEAS_PTS; i++) resp[i] = db(uncal(power_at(pw, MEAS_HZ(i)), MEAS_HZ(i)));
         lo = 1000.0f / win_ms;
     }
     cfft_free(S);
