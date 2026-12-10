@@ -27,16 +27,27 @@ tested against it for **sensitivity** and **response**, with a big **PASS** or *
   the tolerance (+-3 dB to start with, 0.5 dB a step).
 - **Sensitivity:** its band (315 Hz to 3.2 kHz) and tolerance (+-2 dB): the unit's mean level over the
   band against the reference's.
+- **Woofer polarity:** on or off, and its band (80 to 400 Hz to start with; at least an octave). A
+  driver wired the wrong way round has the same frequency response, so only this catches it: the
+  impulse response filtered to the band, from 1 ms before the arrival to 30 ms after, compared with
+  the standards' (averaged), as a match from +1 (the same) to -1 (upside down), at the best of small
+  shifts in time (up to 0.5 ms). +0.5 or more passes, -0.5 or less is reversed, between is unclear
+  (measure it again). The setup line says whether the standards agree among themselves. The tweeter
+  isn't checked on its own: reversed, it leaves a dip or a peak at the crossover, which the response
+  check finds. The amplifier, the microphone and the jig are the same for the standards and the
+  units, so if any of them inverts, it cancels. A test saved before this has no polarity reference:
+  measure its standards again to check polarity with it.
 - **Save test** keeps it on the card, in `liza/tests`, as `PRODUCT.lzt`; **Load test** brings one back.
 
 **Test:**
 - **TEST** measures the unit in place (about 6 s), then **PASS** (green) or **FAIL** (red) with the
-  reason: "Sensitivity 4.0 dB low (limit +-2.0)", or "Response 5.3 dB low at 2.5 kHz (out of limits
+  reason: "Woofer polarity reversed (match -1.00)", "Sensitivity 4.0 dB low (limit +-2.0)", or "Response 5.3 dB low at 2.5 kHz (out of limits
   2.2 kHz to 2.8 kHz)". The response is the unit's shape: its curve moved by its sensitivity
   difference (so where the microphone happened to be doesn't fail it twice), against the band.
 - The unit's number, and how many passed and failed. Each unit goes into the log on the card,
   `liza/tests/PRODUCT_log.csv` (a spreadsheet opens it): its number, PASS or FAIL, its sensitivity,
-  its largest difference in shape and where, the range outside the limits, and the reason.
+  its largest difference in shape and where, the range outside the limits, the reason, and the woofer
+  polarity's match.
 - The microphone's own colouring is in the standards and the units alike, so it cancels: an
   uncalibrated microphone is fine here. What matters is putting each unit in exactly the same place
   (a jig), and a quiet room, or the Auto window to leave the room out.
@@ -206,8 +217,10 @@ names; the list, sorted; removing one takes its three files; a file that isn't o
 
 Production testing: three standards make a reference (they differ by 0.7 dB); a unit 1 dB quieter but
 the same shape passes; 4 dB quieter fails on sensitivity; a 6 dB dip at 2.5 kHz and a 5 dB peak at
-150 Hz fail on response, each named; a dip below the range checked is ignored; the test file and the
-log.
+150 Hz fail on response, each named; a dip below the range checked is ignored; woofer polarity (a
+two-way's impulse response: a good unit 0.3 ms later matches +1.00, the woofer or the whole speaker
+reversed -1.00 and fails, the tweeter reversed is left to the response check, noise is unclear);
+the test file and the log.
 
 ## The plan
 1. **Bars** (done).

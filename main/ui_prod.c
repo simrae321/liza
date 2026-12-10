@@ -11,6 +11,7 @@
  *   Level, Output, Window, Smoothing
  *   Response: from [-]100 Hz[+] to [-]10 kHz[+] within +- [-]3.0 dB[+]
  *   Sensitivity: from [-]315 Hz[+] to [-]3.2 kHz[+] within +- [-]2.0 dB[+]
+ *   Woofer polarity [On] from [-]80 Hz[+] to [-]400 Hz[+]
  *
  * Test: the graph (the reference's band; the unit, moved by its sensitivity difference, green or red),
  * a big PASS or FAIL with the reason, the unit's number, how many passed and failed, and TEST. Each unit
@@ -54,6 +55,8 @@ static const uint32_t SCOL[PT_MAX_STD] = { 0xB48CFF, 0x4FD1C5, 0xF6AD55, 0xF687B
 static ptest_t s_t;                     /* the test (its settings and reference) */
 static meas_result_t *s_std[PT_MAX_STD];  /* the standards measured this time (PSRAM) */
 static float (*s_stdc)[MEAS_PTS];       /* their curves */
+static float (*s_stdp)[PT_POL_N];       /* their pieces of impulse response for the polarity */
+static float *s_useg;                   /* the last unit's */
 static int s_nraw;                      /* standards with a measurement kept */
 static float *s_unit;                   /* the last unit's curve */
 static ptest_result_t s_res;
@@ -66,7 +69,7 @@ static lv_obj_t *s_cv[2];               /* the two graphs */
 static lv_obj_t *s_ylab[2][9];          /* their dB, every 5 */
 static uint16_t *s_px[2];
 static lv_obj_t *s_res_box, *s_res_txt, *s_why, *s_count, *s_testb, *s_tinfo;
-static lv_obj_t *s_name, *s_kb, *s_nstd, *s_mstd, *s_sstat, *s_lvl, *s_out[3], *s_win, *s_sm, *s_val[6];
+static lv_obj_t *s_name, *s_kb, *s_nstd, *s_mstd, *s_sstat, *s_lvl, *s_out[3], *s_win, *s_sm, *s_val[8], *s_pol;
 static lv_obj_t *s_ldlg, *s_llist, *s_lstat;
 static char (*s_lnames)[MFILE_TEXT];
 static int s_ln, s_lsel = -1;
@@ -206,8 +209,10 @@ static void show_setup(void)
     int m = 0;
     for (int i = 0; i < 4; i++) if (fabsf(SMS[i] - s_t.smooth_oct) < 0.001f) m = i;
     set_label(s_sm, SM_N[m]);
-    const float v[6] = { s_t.f_lo, s_t.f_hi, s_t.tol_db, s_t.s_lo, s_t.s_hi, s_t.s_tol_db };
-    for (int i = 0; i < 6; i++) {
+    const float v[8] = { s_t.f_lo, s_t.f_hi, s_t.tol_db, s_t.s_lo, s_t.s_hi, s_t.s_tol_db, s_t.p_lo, s_t.p_hi };
+    set_label(s_pol, s_t.pol_on ? "On" : "Off");
+    lit(s_pol, s_t.pol_on);
+    for (int i = 0; i < 8; i++) {
         if (i == 2 || i == 5) snprintf(a, sizeof(a), "%.1f dB", (double)v[i]); else fmt_hz(v[i], a, sizeof(a));
         lv_label_set_text(s_val[i], a);
     }
@@ -218,6 +223,11 @@ static void show_setup(void)
         if (s_t.have < 2) snprintf(b, sizeof(b), "%d of %d measured.", s_t.have, s_t.nstd);
         else snprintf(b, sizeof(b), "%d of %d measured: they differ from their average by up to %.1f dB (%s to %s)%s", s_t.have,
                       s_t.nstd, (double)sp, a, c, sp > s_t.tol_db * 0.7f ? ": close to the tolerance!" : ".");
+        const size_t n = strlen(b);
+        if (s_t.pol_on && !s_t.pol_have) snprintf(b + n, sizeof(b) - n, " Woofer polarity: measure the standards again for it.");
+        else if (s_t.pol_on && s_t.have >= 2)
+            snprintf(b + n, sizeof(b) - n, s_t.pol_worst < 0.8f ? " Woofer polarity: a standard doesn't match the others (%.2f)!"
+                                                                : " Woofer polarity: they agree (%.2f or better).", (double)s_t.pol_worst);
     }
     lv_label_set_text(s_sstat, b);
     show_title();
@@ -225,7 +235,7 @@ static void show_setup(void)
 }
 static void show_test(void)
 {
-    char b[320];
+    char b[400];
     if (!complete()) {
         lv_label_set_text(s_res_txt, "NOT READY");
         lv_obj_set_style_bg_color(s_res_box, lv_color_hex(C_KEY), 0);
@@ -249,9 +259,10 @@ static void show_test(void)
     lit(s_testb, s_busy == 2);
     char a[24], c[24], d[24], e[24];
     fmt_hz(s_t.f_lo, a, sizeof(a)); fmt_hz(s_t.f_hi, c, sizeof(c)); fmt_hz(s_t.s_lo, d, sizeof(d)); fmt_hz(s_t.s_hi, e, sizeof(e));
-    snprintf(b, sizeof(b), "Response %s to %s within +-%.1f dB (shaded); sensitivity %s to %s within +-%.1f dB. %d standards. "
-             "The unit's curve is moved to the reference's level, unless its sensitivity failed.",
-             a, c, (double)s_t.tol_db, d, e, (double)s_t.s_tol_db, s_t.nstd);
+    snprintf(b, sizeof(b), "Response %s to %s within +-%.1f dB (shaded); sensitivity %s to %s within +-%.1f dB; woofer polarity %s. "
+             "%d standards. The unit's curve is moved to the reference's level, unless its sensitivity failed.",
+             a, c, (double)s_t.tol_db, d, e, (double)s_t.s_tol_db,
+             !s_t.pol_on ? "off" : s_t.pol_have ? "on" : "not checked (measure the standards again)", s_t.nstd);
     lv_label_set_text(s_tinfo, b);
     show_title();
     draw(0);
@@ -272,9 +283,15 @@ static void rebuild(void)                       /* from the standards measured (
     if (n == 0) {                               /* (none here: a loaded reference stays as it was) */
         return;
     }
-    const float *c[PT_MAX_STD];
-    for (int k = 0; k < n; k++) { ptest_curve(&s_t, s_std[k], s_stdc[k]); c[k] = s_stdc[k]; }
+    const float *c[PT_MAX_STD], *pg[PT_MAX_STD];
+    for (int k = 0; k < n; k++) {
+        ptest_curve(&s_t, s_std[k], s_stdc[k]);
+        c[k] = s_stdc[k];
+        ptest_polband(&s_t, s_std[k], s_stdp[k]);
+        pg[k] = s_stdp[k];
+    }
     ptest_build(&s_t, c, n);
+    ptest_build_pol(&s_t, pg, n);
 }
 static void forget(void)                        /* no reference: start again */
 {
@@ -282,6 +299,7 @@ static void forget(void)                        /* no reference: start again */
     s_t.have = 0;
     for (int i = 0; i < MEAS_PTS; i++) { s_t.ref[i] = MEAS_NONE; s_t.spread[i] = 0; }
     s_t.ref_sens = MEAS_NONE;
+    s_t.pol_have = false;
     s_have_res = false;
 }
 /* a change to the window or smoothing: the reference again from the standards here, or none */
@@ -335,10 +353,10 @@ static void sm_cb(lv_event_t *e)
     curves_changed();
     show_setup();
 }
-static void step_cb(lv_event_t *e)              /* the steppers: which (0..5) and which way, in the data */
+static void step_cb(lv_event_t *e)              /* the steppers: which (0..7) and which way, in the data */
 {
     const int v = (int)(intptr_t)lv_event_get_user_data(e), which = v / 2, up = v & 1;
-    float *f[6] = { &s_t.f_lo, &s_t.f_hi, &s_t.tol_db, &s_t.s_lo, &s_t.s_hi, &s_t.s_tol_db };
+    float *f[8] = { &s_t.f_lo, &s_t.f_hi, &s_t.tol_db, &s_t.s_lo, &s_t.s_hi, &s_t.s_tol_db, &s_t.p_lo, &s_t.p_hi };
     if (which == 2 || which == 5) {             /* tolerances: 0.5 dB a step */
         const float n = *f[which] + (up ? 0.5f : -0.5f);
         if (n >= 0.5f && n <= 12) *f[which] = n;
@@ -347,12 +365,17 @@ static void step_cb(lv_event_t *e)              /* the steppers: which (0..5) an
         if (i < 0 || i >= RTA_BANDS) return;
         const float n = RTA_FC[i];
         if ((which == 0 && n >= s_t.f_hi) || (which == 1 && n <= s_t.f_lo) || (which == 3 && n >= s_t.s_hi) || (which == 4 && n <= s_t.s_lo)) return;
+        if ((which == 6 && n >= s_t.p_hi / 1.9f) || (which == 7 && (n <= s_t.p_lo * 1.9f || n > 2000))) return;   /* (an octave at least) */
         *f[which] = n;
+        if (which >= 6) {                       /* the polarity's band: its reference again, or none */
+            if (s_nraw > 0) rebuild(); else s_t.pol_have = false;
+        }
         if (which >= 3 && s_t.have) s_t.ref_sens = ptest_sens(&s_t, s_t.ref);   /* (the reference's own, for the new band) */
     }
     s_have_res = false;
     show_setup();
 }
+static void pol_cb(lv_event_t *e) { (void)e; s_t.pol_on = !s_t.pol_on; if (s_t.pol_on && s_nraw > 0) rebuild(); s_have_res = false; show_setup(); }
 static void name_cb(lv_event_t *e)
 {
     const lv_event_code_t c = lv_event_get_code(e);
@@ -494,7 +517,8 @@ void prod_tick(void)
         return;
     }
     if (!ptest_curve(&s_t, r, s_unit)) { lv_label_set_text(s_why, "Not enough memory."); return; }   /* a unit */
-    ptest_check(&s_t, s_unit, &s_res);
+    ptest_polband(&s_t, r, s_useg);
+    ptest_check(&s_t, s_unit, s_t.pol_on ? s_useg : NULL, &s_res);
     s_have_res = true;
     if (s_res.pass) s_npass++; else s_nfail++;
     char lzt[300], log[300], m2[96];
@@ -528,6 +552,8 @@ void prod_build(void)
 {
     ptest_defaults(&s_t);
     s_stdc = BIG_ALLOC(sizeof(*s_stdc) * PT_MAX_STD);
+    s_stdp = BIG_ALLOC(sizeof(*s_stdp) * PT_MAX_STD);
+    s_useg = BIG_ALLOC(sizeof(float) * PT_POL_N);
     s_unit = BIG_ALLOC(sizeof(float) * MEAS_PTS);
     s_scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(s_scr, lv_color_hex(C_BG), 0);
@@ -589,8 +615,12 @@ void prod_build(void)
     kit_button(s, 680, 278, 160, 46, "Start again", again_cb, NULL);
     kit_button(s, 680, 336, 160, 46, "Save test", save_cb, NULL);
     kit_button(s, 848, 336, 160, 46, "Load test", load_open_cb, NULL);
-    s_sstat = kit_text(s, 680, 392, &lv_font_montserrat_12, C_DIM, "");
+    s_sstat = kit_text(s, 680, 388, &lv_font_montserrat_12, C_DIM, "");
     lv_obj_set_width(s_sstat, 328);
+    kit_text(s, 680, 476, &lv_font_montserrat_12, C_DIM, "Woofer polarity: check it, from, to");
+    s_pol = kit_button(s, 680, 494, 46, 46, "", pol_cb, NULL);
+    s_val[6] = stepper(s, 730, 494, 6, 62);
+    s_val[7] = stepper(s, 870, 494, 7, 62);
 
     const int r1 = 372, r2 = 446, r3 = 520;     /* the rows under the graph: each group's name above it */
     kit_text(s, 16, r1, &lv_font_montserrat_12, C_DIM, "Level");
