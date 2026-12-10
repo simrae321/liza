@@ -19,7 +19,7 @@ tested against it for **sensitivity** and **response**, with a big **PASS** or *
   average, in white) and the tolerance (shaded). The line under the buttons says how far the
   standards differ from their average, and warns if that's close to the tolerance. **Start again**
   for a new reference.
-- **Level, Output** (L, R, Both), **Window** (Auto: up to the first reflection, Room, or 2 to 20 ms)
+- **Level** (−50 to −12 dBFS), **Output** (L, R, Both), **Window** (Auto: up to the first reflection, Room, or 2 to 20 ms)
   and **Smoothing** (none to 1/3 octave), as in Development's Measure view. A new window or smoothing
   makes the reference again from the standards measured (a test loaded from the card has only its
   reference: measure the standards again to change those two).
@@ -119,7 +119,8 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
     - **Remove** takes it off the screen (tap twice); a saved copy stays on the card.
   - **Files** lists the measurements saved on the card (name, speaker, notes): choose one and **Load**
     it as a curve (with its details), or **Delete** it from the card (tap twice).
-  - **Level** −30, −20 or −12 dBFS (tap to step through).
+  - **Level** −50, −40, −30, −20 or −12 dBFS (tap to step through). Start low; go up if it says the sweep
+    was too quiet.
   - The line at the top: the curve's output and level, the **arrival** (from the sweep leaving to it
     arriving, including the board's own few milliseconds), and how far the sweep was above the noise.
     It warns if the microphone clipped, or if the sweep was too quiet to use.

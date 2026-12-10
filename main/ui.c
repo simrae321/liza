@@ -318,7 +318,7 @@ static meas_result_t *s_m[MCURVES], *s_msm[MCURVES];   /* each curve as measured
 static bool s_mused[MCURVES], s_mvis[MCURVES];
 static meas_meta_t s_mmeta[MCURVES];            /* each curve's name, speaker, microphone, notes (name "" = "Curve N") */
 static int s_mno[MCURVES], s_mout[MCURVES], s_mlev[MCURVES], s_mcount, s_msel = -1;
-static int s_mlev_v = 1, s_mout_v = 2, s_msm_v = 4;
+static int s_mlev_v = 3, s_mout_v = 2, s_msm_v = 4;
 static bool s_mdist = true;
 static bool s_mir, s_metc = true;               /* showing the impulse response; on a dB scale (energy-time) */
 static int s_mz_v = 1;                          /* its zoom: MZOOM[s_mz_v] ms */
@@ -333,7 +333,8 @@ static float s_mcut = 5;                        /* the cursor's window, ms */
 static float *s_gr[4];                          /* each curve's response through its window (PSRAM) */
 static float s_gwin[4], s_glo[4];               /* the window, ms; the lowest frequency it holds (0: the room's) */
 static bool s_gnone[4];                         /* Auto found no reflection */
-static const int MLEVELS[3] = { -30, -20, -12 };
+#define NMLEV 5
+static const int MLEVELS[NMLEV] = { -50, -40, -30, -20, -12 };
 static const float MSMOOTH[6] = { 0, 1.0f / 48, 1.0f / 24, 1.0f / 12, 1.0f / 6, 1.0f / 3 };
 static const char *const MSMOOTH_N[6] = { "None", "1/48 oct", "1/24 oct", "1/12 oct", "1/6 oct", "1/3 oct" };
 static lv_obj_t *s_mbtn, *s_mob[3], *s_msmb, *s_mdb, *s_mcb[MCURVES], *s_minfo, *s_lh2, *s_lh3, *s_lnz;
@@ -1128,7 +1129,7 @@ static void mbtn_cb(lv_event_t *e)
     if (s_g.on) { s_g.on = false; gen_apply(); }  /* (the generator fades out while the measurement listens first) */
     if (measure_start((float)MLEVELS[s_mlev_v], s_mout_v + 1)) info("Measuring: keep quiet for 4 seconds...");
 }
-static void mlev_cb(lv_event_t *e) { (void)e; s_mlev_v = (s_mlev_v + 1) % 3; keep("mlev", s_mlev_v); show_meas(); }
+static void mlev_cb(lv_event_t *e) { (void)e; s_mlev_v = (s_mlev_v + 1) % NMLEV; keep("mlev2", s_mlev_v); show_meas(); }
 static void mout_cb(lv_event_t *e) { s_mout_v = (int)(intptr_t)lv_event_get_user_data(e); keep("mout", s_mout_v); show_meas(); }
 static void msm_cb(lv_event_t *e)
 {
@@ -1562,7 +1563,8 @@ void ui_start(void)
     rta_size(s_n_v, s_hop_v);
     s_view = kept("view", 0);
     if (s_view < 0 || s_view > 3) s_view = 0;
-    s_mlev_v = kept("mlev", 1);
+    s_mlev_v = kept("mlev2", -1);
+    if (s_mlev_v < 0) s_mlev_v = kept("mlev", 1) + 2;   /* (from before -50 and -40 came: -30, -20, -12) */
     s_mout_v = kept("mout", 2);
     s_msm_v = kept("msm", 4);
     s_mdist = kept("mdist", 1) != 0;
@@ -1575,7 +1577,7 @@ void ui_start(void)
     s_mcut = (float)kept("mcut", 500) / 100;
     if (s_mcut < 0.3f || s_mcut > 500) s_mcut = 5;
     if (s_mz_v < 0 || s_mz_v > 3) s_mz_v = 1;
-    if (s_mlev_v < 0 || s_mlev_v > 2) s_mlev_v = 1;
+    if (s_mlev_v < 0 || s_mlev_v >= NMLEV) s_mlev_v = 3;
     if (s_mout_v < 0 || s_mout_v > 2) s_mout_v = 2;
     if (s_msm_v < 0 || s_msm_v > 5) s_msm_v = 4;
     if (s_resp_v < 0 || s_resp_v >= RTA_RESPONSES) s_resp_v = RTA_FAST;
