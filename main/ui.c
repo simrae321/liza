@@ -87,11 +87,19 @@
 
 static lv_obj_t *s_mic, *s_total, *s_graph, *s_db[13];
 static uint16_t *s_px;                  /* the graph's pixels */
-static lv_obj_t *s_resp, *s_rdlg, *s_rb[RTA_RESPONSES], *s_wt[3], *s_peaks, *s_clear, *s_freeze, *s_range[3];
+static lv_obj_t *s_resp, *s_rdlg, *s_rb[RTA_RESPONSES], *s_wt[3], *s_peaks, *s_clear, *s_freeze, *s_rangeb, *s_ctxl, *s_ctxb;
 static lv_obj_t *s_tab[4], *s_line_lbl[10], *s_read, *s_hint, *s_band_lbl[12], *s_hz, *s_time[3], *s_key[12], *s_key_lo, *s_key_hi;
 static int s_view;                      /* 0 the bars, 1 the spectrogram, 2 the line, 3 measure (as kept in NVS) */
 static lv_obj_t *s_row_rta, *s_row_meas;  /* the controls: the analyser's, or the measurement's */
-static float *s_ll, *s_lp;              /* the line's latest levels and peaks (RTA_LINE_PTS each, PSRAM) */
+static float *s_ll, *s_lp;              /* the line's latest levels and peaks as shown (RTA_LINE_PTS each, PSRAM) ... */
+static float *s_lr, *s_lrp;             /* ... and as they came, before the smoothing */
+static int s_bres_v, s_lsm_v;           /* the bars: 1/3, 1/6, 1/12 octave; the line's smoothing: none, 1/12, 1/6, 1/3 */
+static const int BRES[3] = { 3, 6, 12 };
+static const char *const BRES_N[3] = { "1/3 oct", "1/6 oct", "1/12 oct" };
+static const float LSM[4] = { 0, 1.0f / 12, 1.0f / 6, 1.0f / 3 };
+static const char *const LSM_N[4] = { "None", "1/12 oct", "1/6 oct", "1/3 oct" };
+static float s_bfc[RTA_FINE_MAX], s_blv[RTA_FINE_MAX], s_bpk[RTA_FINE_MAX];   /* the fine bars last shown */
+static int s_bn;                        /* (how many; 0: the 31) */
 static bool s_have_line;                /* (s_ll holds a set) */
 static int s_mark = -1;                 /* the marker's x on the graph, or -1 */
 static bool s_drag;
@@ -176,6 +184,8 @@ static void rect(int x0, int y0, int x1, int y1, uint16_t c)   /* [x0, x1) x [y0
     }
 }
 
+static int line_x(float hz) { return (int)lroundf((GW - 1) * log10f(hz / 20.0f) / 3.0f); }
+
 /* the graph: the background, the dB lines, a bar and a peak mark for each band */
 static void draw_graph(const float *level, const float *peak)
 {
@@ -184,6 +194,17 @@ static void draw_graph(const float *level, const float *peak)
     const uint16_t bg = px(C_PANEL), line = px(C_LINE), bar = px(C_ACCENT), hot = px(C_HOT), pk = px(C_TEXT);
     rect(0, 0, GW, GH, bg);
     for (int db = 0; db >= -r; db -= step) { const int y = y_of((float)db); rect(0, y, GW, y + 1, line); }
+    if (s_bn > 0) {                             /* the fine bars: each over its band, on the line's scale of frequency */
+        const float half = powf(2, 0.5f / (float)BRES[s_bres_v]);
+        const int gap = s_bres_v == 2 ? 1 : 2;
+        for (int i = 0; i < s_bn; i++) {
+            const int x = line_x(s_bfc[i] / half) + gap, x1 = line_x(s_bfc[i] * half) - gap + 1;
+            if (level && level[i] > -(float)r) rect(x, y_of(level[i]), x1, GH, level[i] > -3 ? hot : bar);
+            if (peak && s_peaks_on && peak[i] > -(float)r) { const int y = y_of(peak[i]); rect(x, y - 1, x1, y + 2, pk); }
+        }
+        lv_obj_invalidate(s_graph);
+        return;
+    }
     const float slot = (float)GW / RTA_BANDS;
     for (int i = 0; i < RTA_BANDS; i++) {
         const int x = (int)(i * slot) + 3, w = (int)slot - 6;
@@ -199,7 +220,6 @@ static void draw_graph(const float *level, const float *peak)
     lv_obj_invalidate(s_graph);
 }
 
-static int line_x(float hz) { return (int)lroundf((GW - 1) * log10f(hz / 20.0f) / 3.0f); }
 
 static void note_of(float hz, char *b, size_t n)    /* the nearest note (A4 = 440 Hz, C4 middle C) */
 {
@@ -263,6 +283,13 @@ static const uint8_t *freq_lines(void)  /* for each x, the frequency lines: 1 at
         }
     }
     return vl;
+}
+
+static void line_smooth(void)                   /* the line as shown: as it came, or smoothed */
+{
+    if (!s_ll) return;
+    if (s_lsm_v > 0) { meas_smooth(s_lr, s_ll, LSM[s_lsm_v]); meas_smooth(s_lrp, s_lp, LSM[s_lsm_v]); }
+    else { memcpy(s_ll, s_lr, sizeof(float) * RTA_LINE_PTS); memcpy(s_lp, s_lrp, sizeof(float) * RTA_LINE_PTS); }
 }
 
 static void draw_line(void)
@@ -643,7 +670,7 @@ static int row_y(float hz)              /* a frequency's place on the spectrogra
 
 static void draw_scale(void)            /* the labels round the graph: dB and bands, or frequency and time */
 {
-    const bool sp = s_view == 1, ms = s_view == 3, ir = ms && s_mir, ln = s_view == 2 || (ms && !ir);   /* (the measurement: the line's frequencies) */
+    const bool sp = s_view == 1, ms = s_view == 3, ir = ms && s_mir, ln = s_view == 2 || (ms && !ir) || (s_view == 0 && s_bres_v > 0);   /* (the measurement and the fine bars: the line's frequencies) */
     for (int i = 0; i < 5; i++) {               /* the impulse response's time along the bottom */
         if (!ir) { lv_obj_add_flag(s_tl[i], LV_OBJ_FLAG_HIDDEN); continue; }
         static const float step[4] = { 1, 5, 20, 100 };
@@ -748,7 +775,17 @@ static void show_settings(void)
     lit(s_resp, s_resp_v == RTA_AVG);
     resp_label();
     for (int i = 0; i < 3; i++) lit(s_wt[i], i == s_wt_v);
-    for (int i = 0; i < 3; i++) lit(s_range[i], i == s_range_v);
+    {
+        char b[16];
+        snprintf(b, sizeof(b), "%d dB", RANGES[s_range_v]);
+        lv_label_set_text(lv_obj_get_child(s_rangeb, 0), b);
+        lv_label_set_text(s_ctxl, s_view == 2 ? "Smoothing" : "Bands");
+        lv_label_set_text(lv_obj_get_child(s_ctxb, 0), s_view == 2 ? LSM_N[s_lsm_v] : BRES_N[s_bres_v]);
+        lit(s_ctxb, s_view == 2 ? s_lsm_v > 0 : s_bres_v > 0);
+        lv_obj_set_style_opa(s_ctxb, s_view == 1 ? LV_OPA_40 : LV_OPA_COVER, 0);
+        lv_obj_set_style_opa(s_ctxl, s_view == 1 ? LV_OPA_40 : LV_OPA_COVER, 0);
+        rta_bars_res(BRES[s_bres_v]);
+    }
     lit(s_peaks, s_peaks_on);
     lit(s_freeze, s_frozen);
     rta_settings(s_resp_v, s_wt_v);
@@ -790,7 +827,24 @@ static void make_resp_dialog(lv_obj_t *scr)
     lv_obj_add_flag(s_rdlg, LV_OBJ_FLAG_HIDDEN);
 }
 static void wt_cb(lv_event_t *e) { s_wt_v = (int)(intptr_t)lv_event_get_user_data(e); keep("weight", s_wt_v); show_settings(); }
-static void range_cb(lv_event_t *e) { s_range_v = (int)(intptr_t)lv_event_get_user_data(e); keep("range", s_range_v); show_settings(); }
+static void range_cb(lv_event_t *e) { (void)e; s_range_v = (s_range_v + 1) % 3; keep("range", s_range_v); show_settings(); }
+static void ctx_cb(lv_event_t *e)       /* the bars' bands, or the line's smoothing */
+{
+    (void)e;
+    if (s_view == 1) return;
+    if (s_view == 2) {
+        s_lsm_v = (s_lsm_v + 1) % 4;
+        keep("lsm", s_lsm_v);
+        if (s_have_line) line_smooth();
+    } else {
+        s_bres_v = (s_bres_v + 1) % 3;
+        keep("bres", s_bres_v);
+        s_bn = 0;                       /* (the old bars no longer meant: the new ones at the next set) */
+        s_seen = 0;
+        if (s_frozen) draw_graph(NULL, NULL);
+    }
+    show_settings();
+}
 static void peaks_cb(lv_event_t *e) { (void)e; s_peaks_on = !s_peaks_on; keep("peaks", s_peaks_on); show_settings(); }
 static void clear_cb(lv_event_t *e) { (void)e; rta_hold_clear(); }
 static void freeze_cb(lv_event_t *e)
@@ -1544,8 +1598,9 @@ static void tick_cb(lv_timer_t *t)
     s_seen = v.seq;
     if (s_view == 3) { /* (drawn when something changes) */ }
     else if (s_view == 1) { if (live) draw_spec(); }
-    else if (s_view == 2) { s_have_line = live && s_ll; if (s_have_line) rta_line(s_ll, s_lp); draw_line(); }
-    else draw_graph(live ? v.level : NULL, live ? v.peak : NULL);
+    else if (s_view == 2) { s_have_line = live && s_ll; if (s_have_line) { rta_line(s_lr, s_lrp); line_smooth(); } draw_line(); }
+    else if (s_bres_v > 0) { s_bn = live ? rta_fine(s_bfc, s_blv, s_bpk) : 0; draw_graph(s_bn ? s_blv : NULL, s_bn ? s_bpk : NULL); }
+    else { s_bn = 0; draw_graph(live ? v.level : NULL, live ? v.peak : NULL); }
     static const char *const wn[3] = { "", "  (A)", "  (C)" };
     if (live) snprintf(b, sizeof(b), "%.1f dBFS%s", (double)v.total, wn[s_wt_v]);
     else snprintf(b, sizeof(b), "-- dBFS");
@@ -1558,6 +1613,8 @@ void ui_start(void)
     if (s_resp_v < 0) s_resp_v = kept("resp", 0) == 1 ? RTA_SLOW : RTA_FAST;   /* (from before: 0 Fast, 1 Slow) */
     s_wt_v = kept("weight", RTA_FLAT);
     s_range_v = kept("range", 1);
+    s_bres_v = kept("bres", 0);
+    s_lsm_v = kept("lsm", 0);
     s_peaks_on = kept("peaks", 1) != 0;
     s_n_v = kept("fftn", RTA_N_DEF);
     s_hop_v = kept("hop", RTA_HOP_DEF);
@@ -1585,6 +1642,8 @@ void ui_start(void)
     if (s_resp_v < 0 || s_resp_v >= RTA_RESPONSES) s_resp_v = RTA_FAST;
     if (s_wt_v < 0 || s_wt_v > 2) s_wt_v = RTA_FLAT;
     if (s_range_v < 0 || s_range_v > 2) s_range_v = 1;
+    if (s_bres_v < 0 || s_bres_v > 2) s_bres_v = 0;
+    if (s_lsm_v < 0 || s_lsm_v > 3) s_lsm_v = 0;
 
     s_dev = lv_obj_create(NULL);
     lv_obj_t *scr = s_dev;
@@ -1609,8 +1668,10 @@ void ui_start(void)
         s_tab[i] = kit_button(scr, tx[i], 14, tw[i], 46, tn[i], view_cb, (void *)(intptr_t)tv[i]);
         lv_obj_set_user_data(s_tab[i], (void *)(intptr_t)tv[i]);
     }
-    s_ll = BIG_ALLOC(sizeof(float) * RTA_LINE_PTS * 2);  /* the line's levels and peaks (7.5 KB) */
+    s_ll = BIG_ALLOC(sizeof(float) * RTA_LINE_PTS * 4);  /* the line's levels and peaks, shown and as they came (15 KB) */
     s_lp = s_ll ? s_ll + RTA_LINE_PTS : NULL;
+    s_lr = s_ll ? s_lp + RTA_LINE_PTS : NULL;
+    s_lrp = s_ll ? s_lr + RTA_LINE_PTS : NULL;
 
     s_px = BIG_ALLOC(sizeof(uint16_t) * GW * GH);       /* the graph (737 KB) */
     s_graph = lv_canvas_create(scr);
@@ -1737,12 +1798,10 @@ void ui_start(void)
     s_peaks = kit_button(scr, 338, y, 76, h, "Peaks", peaks_cb, NULL);
     s_clear = kit_button(scr, 418, y, 66, h, "Clear", clear_cb, NULL);
     s_freeze = kit_button(scr, 500, y, 82, h, "Freeze", freeze_cb, NULL);
-    kit_text(scr, 598, ly, &lv_font_montserrat_12, C_DIM, "Range (dB)");
-    for (int i = 0; i < 3; i++) {
-        char b[16];
-        snprintf(b, sizeof(b), "%d", RANGES[i]);
-        s_range[i] = kit_button(scr, 598 + i * 56, y, 52, h, b, range_cb, (void *)(intptr_t)i);
-    }
+    kit_text(scr, 598, ly, &lv_font_montserrat_12, C_DIM, "Range");
+    s_rangeb = kit_button(scr, 598, y, 74, h, "", range_cb, NULL);
+    s_ctxl = kit_text(scr, 680, ly, &lv_font_montserrat_12, C_DIM, "Bands");
+    s_ctxb = kit_button(scr, 680, y, 92, h, "", ctx_cb, NULL);
     kit_text(scr, 780, ly, &lv_font_montserrat_12, C_DIM, "Analysis");
     s_an = kit_button(scr, 780, y, 112, h, "", an_cb, NULL);
     kit_text(scr, 900, ly, &lv_font_montserrat_12, C_DIM, "Signal");

@@ -72,6 +72,10 @@ tested against it for **sensitivity** and **response**, with a big **PASS** or *
 Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure**.
 - **31 bars**, one each third of an octave from 20 Hz to 20 kHz (the ISO centres), on a dB scale, with
   a **peak mark** on each (held for 2 s, then falling 20 dB a second). A bar turns red above −3 dBFS.
+  **Bands** gives finer bars instead: 61 at 1/6 octave or 121 at 1/12, worked out the same way (the same
+  weighting, response and peak hold). With the 16384 FFT a tone reads true in them from about 50 Hz up
+  at 1/6 and 100 Hz at 1/12; lower down the bands are narrower than the FFT's detail, so a tone reads
+  low and spreads into its neighbours (noise still reads right). A smaller FFT moves that limit up.
 - **The line:** the FFT's full detail as a curve, one point per pixel from 20 Hz to 20 kHz on a log
   scale, shaded underneath, with its peak hold as a thin white line. Each point is the loudest FFT bin
   near it, so a pure tone reads its true level (−6 dB for a half-scale sine, within about 1.4 dB
@@ -80,6 +84,9 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
   example "1.00 kHz −12.7 dB B5 +21 cents"). Drag it along; a tap snaps to the top of a tone within
   8 pixels; tap the marker again to remove it. The points are 0.7% apart (12 cents), so a note is
   read to within about 6 cents. Response, Weighting, Peaks, Clear, Freeze and Range all apply.
+  **Smoothing** (None, 1/12, 1/6 or 1/3 octave; tap to step through) averages the curve over that
+  width, on power, for an easier read of a speaker's or room's overall shape; the marker reads the
+  smoothed curve. (A pure tone reads lower smoothed: its power is shared over the width.)
 - **The spectrogram:** a scrolling waterfall, newest at the right, about 20 seconds across. Frequency
   goes up the side on a log scale from 20 Hz to 20 kHz; colour is the level, black through purple and
   orange to pale yellow over the Range chosen (the key is under the graph). Where several FFT bins
@@ -151,7 +158,11 @@ Four views, chosen at the top: **Bars**, **Line**, **Spectrogram** and **Measure
   on the button ("Avg 1:23"), and Clear (or a new weighting or FFT size) starts it again. Useful with
   pink noise: the longer it runs, the steadier the curve.
 - **Weighting:** Flat, A or C (IEC 61672).
-- **Peaks** on or off, **Clear** them, **Freeze** the display, and the **Range**: 60, 90 or 120 dB.
+- **Peaks** on or off, **Clear** them, **Freeze** the display, and the **Range**: 60, 90 or 120 dB
+  (tap to step through).
+- **Bands** (on the bars) or **Smoothing** (on the line), beside Range: the bars at 1/3 octave (the 31),
+  1/6 (61) or 1/12 octave (121, 19.7 Hz to 20.2 kHz), the finer ones on the line's frequency scale; or
+  the line's smoothing (above).
 - **Analysis** (bottom right) opens a panel for the FFT's size and how often a new set is worked out:
   - **FFT size** 4096, 8192 or 16384 (the default): a bin every 11.7, 5.9 or 2.9 Hz at 48 kHz, each
     set looking at the last 85, 171 or 341 ms. Bigger shows finer detail (most of all in the bass) but
