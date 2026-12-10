@@ -78,7 +78,8 @@ static const float WINS[6] = { 0, 500, 2, 5, 10, 20 };
 static const char *const WIN_N[6] = { "Auto", "Room", "2 ms", "5 ms", "10 ms", "20 ms" };
 static const float SMS[4] = { 0, 1.0f / 12, 1.0f / 6, 1.0f / 3 };
 static const char *const SM_N[4] = { "None", "1/12 oct", "1/6 oct", "1/3 oct" };
-static const int LVLS[3] = { -30, -20, -12 };
+#define NLVLS 5
+static const int LVLS[NLVLS] = { -50, -40, -30, -20, -12 };
 
 /* ------------------------------------------------------------ helpers */
 static void lit(lv_obj_t *b, bool on)
@@ -333,7 +334,7 @@ static void mstd_cb(lv_event_t *e)
     if (measure_start((float)s_t.level_db, s_t.out)) { s_busy = 1; show_setup(); }
 }
 static void again_cb(lv_event_t *e) { (void)e; if (!s_busy) { forget(); show_setup(); } }
-static void lvl_cb(lv_event_t *e) { (void)e; int i = 0; for (int k = 0; k < 3; k++) if (LVLS[k] == s_t.level_db) i = k; s_t.level_db = LVLS[(i + 1) % 3]; show_setup(); }
+static void lvl_cb(lv_event_t *e) { (void)e; int i = 0; for (int k = 0; k < NLVLS; k++) if (LVLS[k] == s_t.level_db) i = k; s_t.level_db = LVLS[(i + 1) % NLVLS]; show_setup(); }
 static void out_cb(lv_event_t *e) { s_t.out = (int)(intptr_t)lv_event_get_user_data(e); show_setup(); }
 static void win_cb(lv_event_t *e)
 {
