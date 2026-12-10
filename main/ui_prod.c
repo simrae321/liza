@@ -446,10 +446,11 @@ static void load_cb(lv_event_t *e)
     char msg[96], p[300];
     if (!sd_mount(msg, sizeof(msg))) { lv_label_set_text(s_lstat, msg); return; }
     snprintf(p, sizeof(p), "%s/%s.lzt", TDIR, s_lnames[s_lsel]);
-    ptest_t t;
-    const bool ok = ptest_load(p, &t);
+    static ptest_t *t;                          /* (13 KB: never on the screen task's stack, which is 12 KB) */
+    if (!t) t = BIG_ALLOC(sizeof(ptest_t));
+    const bool ok = t && ptest_load(p, t);
     if (ok) {
-        s_t = t;
+        s_t = *t;
         s_nraw = 0;                             /* (its reference only: no standards' measurements) */
         s_have_res = false;
         char lzt[300], log[300];
