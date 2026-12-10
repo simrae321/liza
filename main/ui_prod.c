@@ -8,7 +8,7 @@
  *
  * Setup: the graph (each standard, the reference in white, the tolerance shaded), then
  *   Product [name]   Standards [-] 3 [+]   [Measure standard 2 of 3]  [Start again]   [Save] [Load]
- *   Level, Output, Window, Smoothing
+ *   Window, Smoothing (the level and the channel: Settings, the same for every test)
  *   Response: from [-]100 Hz[+] to [-]10 kHz[+] within +- [-]3.0 dB[+]
  *   Sensitivity: from [-]315 Hz[+] to [-]3.2 kHz[+] within +- [-]2.0 dB[+]
  *   Woofer polarity [On] from [-]80 Hz[+] to [-]400 Hz[+]
@@ -73,7 +73,7 @@ static lv_obj_t *s_cv[2];               /* the two graphs */
 static lv_obj_t *s_ylab[2][9];          /* their dB, every 5 */
 static uint16_t *s_px[2];
 static lv_obj_t *s_res_box, *s_res_txt, *s_why, *s_count, *s_testb, *s_tinfo, *s_sn;
-static lv_obj_t *s_name, *s_kb, *s_nstd, *s_mstd, *s_sstat, *s_lvl, *s_out[3], *s_win, *s_sm, *s_val[8], *s_pol;
+static lv_obj_t *s_name, *s_kb, *s_nstd, *s_mstd, *s_sstat, *s_lvlinfo, *s_win, *s_sm, *s_val[8], *s_pol;
 static lv_obj_t *s_ldlg, *s_llist, *s_lstat;
 static char (*s_lnames)[MFILE_TEXT];
 static int s_ln, s_lsel = -1;
@@ -82,8 +82,6 @@ static const float WINS[6] = { 0, 500, 2, 5, 10, 20 };
 static const char *const WIN_N[6] = { "Auto", "Room", "2 ms", "5 ms", "10 ms", "20 ms" };
 static const float SMS[4] = { 0, 1.0f / 12, 1.0f / 6, 1.0f / 3 };
 static const char *const SM_N[4] = { "None", "1/12 oct", "1/6 oct", "1/3 oct" };
-#define NLVLS 5
-static const int LVLS[NLVLS] = { -50, -40, -30, -20, -12 };
 
 /* ------------------------------------------------------------ helpers */
 static void lit(lv_obj_t *b, bool on)
@@ -205,9 +203,8 @@ static void show_setup(void)
     else snprintf(b, sizeof(b), "Measure standard %d of %d", s_t.have + 1, s_t.nstd);
     set_label(s_mstd, b);
     lit(s_mstd, s_busy == 1);
-    snprintf(b, sizeof(b), "%d dB", s_t.level_db);
-    set_label(s_lvl, b);
-    for (int i = 0; i < 3; i++) lit(s_out[i], s_t.out == i + 1);
+    snprintf(b, sizeof(b), "%d dBFS, %s\n(in Settings)", settings_plevel(), settings_pchan() == 2 ? "right" : "left");
+    lv_label_set_text(s_lvlinfo, b);
     int w = 0;
     for (int i = 0; i < 6; i++) if (fabsf(WINS[i] - s_t.win_ms) < 0.01f) w = i;
     set_label(s_win, WIN_N[w]);
@@ -326,6 +323,12 @@ static void nstd_cb(lv_event_t *e)
     else if (s_t.have > n) s_t.have = n;
     show_setup();
 }
+static bool start_measure(void)                 /* at Settings' level, on its channel (and noted in the test) */
+{
+    s_t.level_db = settings_plevel();
+    s_t.out = settings_pchan();
+    return measure_start((float)s_t.level_db, s_t.out);
+}
 static void mstd_cb(lv_event_t *e)
 {
     (void)e;
@@ -335,11 +338,9 @@ static void mstd_cb(lv_event_t *e)
     gen_cfg_t g;
     gen_get(&g);
     if (g.on) { g.on = false; gen_set(&g); }
-    if (measure_start((float)s_t.level_db, s_t.out)) { s_busy = 1; show_setup(); }
+    if (start_measure()) { s_busy = 1; show_setup(); }
 }
 static void again_cb(lv_event_t *e) { (void)e; if (!s_busy) { forget(); show_setup(); } }
-static void lvl_cb(lv_event_t *e) { (void)e; int i = 0; for (int k = 0; k < NLVLS; k++) if (LVLS[k] == s_t.level_db) i = k; s_t.level_db = LVLS[(i + 1) % NLVLS]; show_setup(); }
-static void out_cb(lv_event_t *e) { s_t.out = (int)(intptr_t)lv_event_get_user_data(e); show_setup(); }
 static void win_cb(lv_event_t *e)
 {
     (void)e;
@@ -514,7 +515,7 @@ static void test_cb(lv_event_t *e)
     gen_cfg_t g;
     gen_get(&g);
     if (g.on) { g.on = false; gen_set(&g); }
-    if (measure_start((float)s_t.level_db, s_t.out)) { s_busy = 2; show_test(); }
+    if (start_measure()) { s_busy = 2; show_test(); }
 }
 
 static void tab_cb(lv_event_t *e) { show_page((int)(intptr_t)lv_event_get_user_data(e)); }
@@ -695,12 +696,8 @@ void prod_build(void)
     s_val[7] = stepper(s, 870, 494, 7, 62);
 
     const int r1 = 372, r2 = 446, r3 = 520;     /* the rows under the graph: each group's name above it */
-    kit_text(s, 16, r1, &lv_font_montserrat_12, C_DIM, "Level");
-    s_lvl = kit_button(s, 16, r1 + 18, 80, 46, "", lvl_cb, NULL);
-    kit_text(s, 110, r1, &lv_font_montserrat_12, C_DIM, "Output");
-    static const char *const on[3] = { "L", "R", "Both" };
-    static const int ox[3] = { 110, 152, 194 }, ow[3] = { 38, 38, 52 };
-    for (int i = 0; i < 3; i++) s_out[i] = kit_button(s, ox[i], r1 + 18, ow[i], 46, on[i], out_cb, (void *)(intptr_t)(i + 1));
+    kit_text(s, 16, r1, &lv_font_montserrat_12, C_DIM, "Level, channel");
+    s_lvlinfo = kit_text(s, 16, r1 + 22, &lv_font_montserrat_16, C_TEXT, "");
     kit_text(s, 262, r1, &lv_font_montserrat_12, C_DIM, "Window");
     s_win = kit_button(s, 262, r1 + 18, 84, 46, "", win_cb, NULL);
     kit_text(s, 358, r1, &lv_font_montserrat_12, C_DIM, "Smoothing");

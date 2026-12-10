@@ -5,8 +5,19 @@ USB microphone (USB Audio Class 1, such as the Marantz MPM-1000U) in its USB-A p
 
 ## The start page
 Liza starts with a choice: **Development testing** (everything below: the analyser, the generator and
-the measurements) or **Production testing** (pass or fail against your standards). Tap **LIZA** at
-the top left of either to come back.
+the measurements) or **Production testing** (pass or fail against your standards), and **Settings**.
+Tap **LIZA** at the top left of any page to come back.
+
+## Settings
+- **Microphone calibration:** a measurement microphone's calibration file (UMIK-1 style text: a
+  frequency and a level a line, maybe a phase after; comment lines and "Sens Factor" are skipped) goes
+  in `liza/cal` on the card. Choose it and **Use**: it's kept (in the board's own memory, so it's there
+  without the card), and its level at each frequency is taken off every level Liza reads: the bars,
+  the line, the spectrogram, and measurements (the harmonics at their own frequencies). **None** stops
+  it. Curves measured before keep what they had. In production the microphone is in the standards and
+  the units alike, so a calibration changes nothing there (but use the same one for both).
+- **Production testing:** the sweep's **level** (−50 to −12 dBFS) and the **channel** (Left or Right:
+  speakers are tested one at a time), the same for every production test.
 
 ## Production testing
 For speakers and drivers: a reference made from your **standards** (known-good units), then each unit
@@ -19,7 +30,7 @@ tested against it for **sensitivity** and **response**, with a big **PASS** or *
   average, in white) and the tolerance (shaded). The line under the buttons says how far the
   standards differ from their average, and warns if that's close to the tolerance. **Start again**
   for a new reference.
-- **Level** (−50 to −12 dBFS), **Output** (L, R, Both), **Window** (Auto: up to the first reflection, Room, or 2 to 20 ms)
+- The level and the channel are in **Settings** (the same for every test). **Window** (Auto: up to the first reflection, Room, or 2 to 20 ms)
   and **Smoothing** (none to 1/3 octave), as in Development's Measure view. A new window or smoothing
   makes the reference again from the standards measured (a test loaded from the card has only its
   reference: measure the standards again to change those two).
@@ -195,18 +206,18 @@ ESP-IDF 5.5.5:
 ## Tests (on the PC)
 
     cd test
-    cc -O2 -Wall -I../core rta_test.c ../core/rta.c ../core/fft.c ../core/pcm.c -lm -o rta_test && ./rta_test
+    cc -O2 -Wall -I../core rta_test.c ../core/rta.c ../core/fft.c ../core/pcm.c ../core/cal.c -lm -o rta_test && ./rta_test
 
 Sines at band centres read 0 dB in their band; pink noise is flat (within 1.6 dB); white noise rises
 3 dB an octave; A and C weighting; Fast and Slow; the average (and Clear); the peak hold; 44.1 kHz; the spectrogram's rows;
 the line (a tone's level at its point, nothing an octave away); each FFT size and hop; PCM formats.
 
-    cc -O2 -Wall -I../core gen_test.c ../core/gen.c ../core/rta.c ../core/fft.c -lm -o gen_test && ./gen_test
+    cc -O2 -Wall -I../core gen_test.c ../core/gen.c ../core/rta.c ../core/fft.c ../core/cal.c -lm -o gen_test && ./gen_test
 
 The generator: pink noise and a sine read their set level on the analyser; left only is left only;
 switching on fades in; noise is held at −12 dBFS.
 
-    cc -O2 -Wall -I../core meas_test.c ../core/meas.c ../core/cfft.c -lm -o meas_test && ./meas_test
+    cc -O2 -Wall -I../core meas_test.c ../core/meas.c ../core/cfft.c ../core/cal.c -lm -o meas_test && ./meas_test
 
 The measurement, of a simulated speaker (5 ms away, −6 dB, a roll-off at 5 kHz, a known 2nd and 3rd
 harmonic): its arrival, its response within 0.25 dB, H2 and H3 within 1 dB, the noise floor well
@@ -219,7 +230,7 @@ reflection 3 ms later: found at 2.98 ms; the room's 10 dB ripple gone from the g
 The measurement files: saved and loaded back exactly; the text (one line a point) and the WAV; safe
 names; the list, sorted; removing one takes its three files; a file that isn't one is refused.
 
-    cc -O2 -Wall -I../core ptest_test.c ../core/ptest.c ../core/meas.c ../core/cfft.c -lm -o ptest_test && ./ptest_test
+    cc -O2 -Wall -I../core ptest_test.c ../core/ptest.c ../core/meas.c ../core/cfft.c ../core/cal.c -lm -o ptest_test && ./ptest_test
 
 Production testing: three standards make a reference (they differ by 0.7 dB); a unit 1 dB quieter but
 the same shape passes; 4 dB quieter fails on sensitivity; a 6 dB dip at 2.5 kHz and a 5 dB peak at
@@ -227,6 +238,12 @@ the same shape passes; 4 dB quieter fails on sensitivity; a 6 dB dip at 2.5 kHz 
 two-way's impulse response: a good unit 0.3 ms later matches +1.00, the woofer or the whole speaker
 reversed -1.00 and fails, the tweeter reversed is left to the response check, noise is unclear);
 the test file and the log.
+
+    cc -O2 -Wall -I../core cal_test.c ../core/cal.c ../core/meas.c ../core/cfft.c ../core/rta.c ../core/fft.c -lm -o cal_test && ./cal_test
+
+The microphone's calibration: a UMIK-1 style file read onto the grid (between its points on a log
+scale, flat past its ends; not one refused); a measurement and a gated one take the microphone's
+level off at each frequency; the analyser's bands too.
 
 ## The plan
 1. **Bars** (done).

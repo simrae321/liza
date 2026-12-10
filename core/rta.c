@@ -1,5 +1,6 @@
 /* Liza's analyser: see rta.h. */
 #include "rta.h"
+#include "cal.h"
 #include "fft.h"
 #include <math.h>
 #include <stdlib.h>
@@ -121,7 +122,7 @@ static bool set_size(void)
             s_rfr[r] = (float)(k - floor(k));
         }
         if (fc * half > rate / 2.0) { s_rk0[r] = -1; s_rk1[r] = -1; }   /* (above the microphone's range) */
-        for (int w = 0; w < 3; w++) s_rwt[w][r] = powf(10, rta_weight_db((float)fc, w) / 10);
+        for (int w = 0; w < 3; w++) s_rwt[w][r] = powf(10, (rta_weight_db((float)fc, w) - cal_db((float)fc)) / 10);
     }
     for (int i = 0; i < RTA_LINE_PTS; i++) {           /* the line's points: as the spectrogram's rows */
         const double fc = 20.0 * pow(1000.0, (double)i / (RTA_LINE_PTS - 1)), half = pow(1000.0, 0.5 / (RTA_LINE_PTS - 1));
@@ -137,7 +138,7 @@ static bool set_size(void)
             s_lfr[i] = (float)(k - floor(k));
         }
         if (fc * half > rate / 2.0) { s_lk0[i] = -1; s_lk1[i] = -1; }
-        for (int w = 0; w < 3; w++) s_lwt[w][i] = powf(10, rta_weight_db((float)fc, w) / 10);
+        for (int w = 0; w < 3; w++) s_lwt[w][i] = powf(10, (rta_weight_db((float)fc, w) - cal_db((float)fc)) / 10);
         s_lsm[i] = 0; s_lpk[i] = RTA_FLOOR; s_lpk_age[i] = 0; s_ldb[i] = RTA_FLOOR; s_lpk_db[i] = RTA_FLOOR;
     }
     for (int b = 0; b < RTA_BANDS; b++) {               /* each band's edges, in bins (a bin's span: k -/+ 1/2) */
@@ -148,7 +149,7 @@ static bool set_size(void)
         s_wlo[b] = (float)(kl + 0.5 - lo);              /* the part of bin kl above the lower edge */
         s_whi[b] = (float)(hi - (kh - 0.5));            /* the part of bin kh below the upper edge */
         if (kl == kh) { s_wlo[b] = (float)(hi - lo); s_whi[b] = 0; }
-        for (int w = 0; w < 3; w++) s_wt[w][b] = powf(10, rta_weight_db(RTA_FC[b], w) / 10);
+        for (int w = 0; w < 3; w++) s_wt[w][b] = powf(10, (rta_weight_db(RTA_FC[b], w) - cal_db(RTA_FC[b])) / 10);   /* (the microphone's, at the band's centre) */
         s_smooth[b] = 0;
         s_pk[b] = RTA_FLOOR; s_pk_age[b] = 0;
     }
@@ -205,7 +206,9 @@ static float db(float p) { return p > 1e-12f ? 10 * log10f(p) : RTA_FLOOR; }
 bool rta_step(void)
 {
     if (!s_fft) return false;
-    if (s_want_n != s_n || s_want_hop != s_hop) {      /* a new size: the levels and peaks start again */
+    static unsigned cal_seen;
+    if (s_want_n != s_n || s_want_hop != s_hop || cal_version() != cal_seen) {   /* a new size or calibration: the levels and peaks start again */
+        cal_seen = cal_version();
         set_size();
         s_clear = true;
     }
