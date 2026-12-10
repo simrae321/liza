@@ -228,6 +228,49 @@ int main(void)
         CHECK(pcm_to_float(b, 6, 3, 2, o, 4) == 1 && fabsf(o[0] - 0.375f) < 1e-6f);
         CHECK(pcm_to_float(c, 4, 4, 1, o, 4) == 1 && fabsf(o[0] - 0.5f) < 1e-6f);
     }
+    /* the fine bands: 61 at 1/6 octave, 121 at 1/12; a full-scale sine at a centre reads 0 dB in its band
+     * (from about 100 Hz up at 1/12, 50 Hz at 1/6, with a 16384 FFT: lower, the bands are narrower than
+     * the window's spread, so a tone reads low and spills into its neighbours), its neighbours well below; back at 1/3: none */
+    s_rate = 48000;
+    rta_settings(RTA_FAST, RTA_FLAT);
+    for (int r = 6; r <= 12; r += 6) {
+        static float fc[RTA_FINE_MAX], lv[RTA_FINE_MAX], pk[RTA_FINE_MAX];
+        static const int ks[] = { -60, -48, -36, -24, 0, 48 };      /* 31.25, 62.5, 125, 250, 1000, 16000 Hz */
+        for (int i = 0; i < 6; i++) {
+            rta_init(48000);
+            rta_bars_res(r);
+            const double hz = 1000 * pow(2, ks[i] / 12.0);
+            if (hz < 19) continue;
+            feed(0, hz, 1.0, 1.5);
+            const int nb = rta_fine(fc, lv, pk);
+            int b = 0;
+            for (int j = 1; j < nb; j++) if (fabsf(fc[j] - (float)hz) < fabsf(fc[b] - (float)hz)) b = j;
+            printf("1/%d oct: %d bands, %.1f Hz to %.0f Hz; a sine at %.0f Hz: %+.2f dB, neighbours %+.1f %+.1f\n", r, nb,
+                   (double)fc[0], (double)fc[nb - 1], hz, (double)lv[b], (double)lv[b - 1], (double)lv[b + 1]);
+            CHECK(nb == (r == 6 ? 61 : 121) && fabsf(fc[b] - (float)hz) < 0.01f * (float)hz);
+            if (hz > (r == 6 ? 50 : 100)) CHECK(fabsf(lv[b]) < 0.5f && lv[b - 1] < -6 && lv[b + 1] < -6);
+        }
+    }
+    rta_bars_res(3);
+    feed(0, 1000, 1.0, 0.1);
+    { float a[RTA_FINE_MAX], b2[RTA_FINE_MAX], c[RTA_FINE_MAX]; CHECK(rta_fine(a, b2, c) == 0); }
+    /* pink noise: each band a share of its octave (the same level in every 1/12, 6 dB under the 1/3) */
+    rta_init(48000);
+    rta_bars_res(12);
+    rta_settings(RTA_AVG, RTA_FLAT);
+    feed(2, 0, 0.5, 8);
+    {
+        static float fc[RTA_FINE_MAX], lv[RTA_FINE_MAX], pk[RTA_FINE_MAX];
+        const int nb = rta_fine(fc, lv, pk);
+        rta_view(&v);
+        float lo = 0, hi = -200;
+        for (int j = 0; j < nb; j++) if (fc[j] > 200 && fc[j] < 10000) { lo = fminf(lo, lv[j]); hi = fmaxf(hi, lv[j]); }
+        const float d = v.level[band(1000)] - lv[60];
+        printf("pink at 1/12: bands from 200 Hz to 10 kHz %+.1f to %+.1f dB; 1/3 at 1 kHz %.2f dB above its 1/12\n", lo, hi, d);
+        CHECK(hi - lo < 2.0f && fabsf(d - 6.02f) < 1.0f);
+    }
+    rta_bars_res(3);
+    rta_settings(RTA_FAST, RTA_FLAT);
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

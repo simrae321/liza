@@ -48,6 +48,16 @@ float rta_load_est(int n, int hop);     /* a core's share, roughly (scaled from 
 int rta_n(void);                        /* the size in use */
 int rta_hop(void);
 void rta_hold_clear(void);
+
+/* Finer bars: 1/6 or 1/12 octave bands (61 or 121, at 1000 * 2^(k/6) or 2^(k/12) Hz, 19.7 Hz to 20.2 kHz),
+ * worked out as the 31 are (the same weighting, response and peak hold), besides them. rta_bars_res: 3 (the
+ * 31 only), 6 or 12, taken up at the next set (the fine levels start again). rta_fine: the latest centres,
+ * levels and peaks (dBFS), how many (0: none yet, or 1/3 octave). Low down the bands get narrower than the
+ * FFT's detail: with a 16384 FFT a tone reads true from about 100 Hz up at 1/12 octave and 50 Hz at 1/6;
+ * below, it reads low and spreads into the next bands (noise still reads right). A smaller FFT: higher. */
+#define RTA_FINE_MAX 128
+void rta_bars_res(int per_oct);
+int rta_fine(float *fc, float *level, float *peak);
 void rta_view(rta_view_t *out);
 
 /* The spectrogram: with each set, a column of RTA_ROWS levels on a log scale of frequency, row 0 at

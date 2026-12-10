@@ -48,6 +48,12 @@ static float *s_lsm, *s_lpk, *s_lpk_age, *s_ldb, *s_lpk_db;
 static volatile unsigned s_lseq;
 static volatile unsigned s_spec_wr;
 static volatile unsigned s_vseq;         /* even: the view is whole; odd: being written */
+/* the fine bands (1/6 or 1/12 octave): as the 31, at 1000 * 2^(k/res) Hz (all in PSRAM: 7 KB) */
+static volatile int s_want_fres = 3;
+static int s_fres = 3, s_fnb;            /* in use; how many */
+static int *s_flo, *s_fhi;
+static float *s_ffc, *s_fwlo, *s_fwhi, *s_fwt[3], *s_fsm, *s_fpk, *s_fpk_age, *s_fdb, *s_fpk_db;
+static volatile unsigned s_fseq;
 
 float rta_weight_db(float f, int w)
 {
@@ -83,6 +89,30 @@ void rta_size(int n, int hop)
 }
 int rta_n(void) { return s_n ? s_n : s_want_n; }
 int rta_hop(void) { return s_hop ? s_hop : s_want_hop; }
+
+static void fine_build(void)            /* the fine bands' centres, bins and weights, for the size and resolution in use */
+{
+    s_fres = s_want_fres;
+    s_fnb = 0;
+    if (s_fres != 6 && s_fres != 12) { s_fres = 3; return; }
+    if (!s_ffc || !s_n) return;
+    const double bin = (double)s_rate / s_n, half = pow(2, 0.5 / s_fres);
+    const int k0 = (int)lround(s_fres * log2(0.02)), k1 = (int)lround(s_fres * log2(20.0));
+    for (int k = k0; k <= k1 && s_fnb < RTA_FINE_MAX; k++) {
+        const int b = s_fnb++;
+        const double fc = 1000.0 * pow(2, (double)k / s_fres), lo = fc / half / bin, hi = fc * half / bin;
+        int kl = (int)floor(lo + 0.5), kh = (int)floor(hi + 0.5);
+        if (kh > s_n / 2) kh = s_n / 2;
+        s_ffc[b] = (float)fc;
+        s_flo[b] = kl; s_fhi[b] = kh;
+        s_fwlo[b] = (float)(kl + 0.5 - lo);
+        s_fwhi[b] = (float)(hi - (kh - 0.5));
+        if (kl == kh) { s_fwlo[b] = (float)(hi - lo); s_fwhi[b] = 0; }
+        if (fc * half > s_rate / 2.0) s_flo[b] = -1;     /* (above the microphone's range) */
+        for (int w = 0; w < 3; w++) s_fwt[w][b] = powf(10, (rta_weight_db((float)fc, w) - cal_db((float)fc)) / 10);
+        s_fsm[b] = 0; s_fpk[b] = RTA_FLOOR; s_fpk_age[b] = 0; s_fdb[b] = RTA_FLOOR; s_fpk_db[b] = RTA_FLOOR;
+    }
+}
 
 /* for the size wanted: its FFT, window and scaling; then (with the rate) each band's, row's and point's bins */
 static bool set_size(void)
@@ -153,6 +183,7 @@ static bool set_size(void)
         s_smooth[b] = 0;
         s_pk[b] = RTA_FLOOR; s_pk_age[b] = 0;
     }
+    fine_build();
     return true;
 }
 
@@ -174,6 +205,15 @@ bool rta_init(int rate)
         for (int w = 0; w < 3; w++) s_lwt[w] = s_lfr + RTA_LINE_PTS * (1 + w);
         s_lpk = s_lsm + RTA_LINE_PTS; s_lpk_age = s_lpk + RTA_LINE_PTS; s_ldb = s_lpk_age + RTA_LINE_PTS; s_lpk_db = s_ldb + RTA_LINE_PTS;
         memset(s_spec, 0, sizeof(unsigned char) * RTA_COLS * RTA_ROWS);
+        s_ffc = RTA_ALLOC(sizeof(float) * RTA_FINE_MAX * 11);
+        s_flo = RTA_ALLOC(sizeof(int) * RTA_FINE_MAX * 2);
+        if (!s_ffc || !s_flo) return false;
+        s_fhi = s_flo + RTA_FINE_MAX;
+        float *f = s_ffc + RTA_FINE_MAX;
+        s_fwlo = f; f += RTA_FINE_MAX; s_fwhi = f; f += RTA_FINE_MAX;
+        for (int w = 0; w < 3; w++) { s_fwt[w] = f; f += RTA_FINE_MAX; }
+        s_fsm = f; f += RTA_FINE_MAX; s_fpk = f; f += RTA_FINE_MAX; s_fpk_age = f; f += RTA_FINE_MAX;
+        s_fdb = f; f += RTA_FINE_MAX; s_fpk_db = f;
     }
     memset(s_ring, 0, sizeof(float) * RING);
     s_wr = 0;
@@ -199,6 +239,24 @@ void rta_settings(int response, int weighting)
     s_weight = weighting;
 }
 void rta_hold_clear(void) { s_clear = true; }
+void rta_bars_res(int per_oct) { s_want_fres = per_oct == 6 || per_oct == 12 ? per_oct : 3; }
+
+int rta_fine(float *fc, float *level, float *peak)
+{
+    for (int tries = 0; tries < 100; tries++) {
+        const unsigned a = s_fseq;
+        __sync_synchronize();
+        const int nb = s_fnb;
+        if (nb && s_fres == s_want_fres) {
+            memcpy(fc, s_ffc, sizeof(float) * (size_t)nb);
+            memcpy(level, s_fdb, sizeof(float) * (size_t)nb);
+            memcpy(peak, s_fpk_db, sizeof(float) * (size_t)nb);
+        }
+        __sync_synchronize();
+        if (!(a & 1) && a == s_fseq) return s_fres == s_want_fres ? nb : 0;
+    }
+    return 0;
+}
 float rta_avg_secs(void) { return s_rate && s_resp == RTA_AVG ? (float)s_navg * (float)rta_hop() / (float)s_rate : 0; }
 
 static float db(float p) { return p > 1e-12f ? 10 * log10f(p) : RTA_FLOOR; }
@@ -209,8 +267,15 @@ bool rta_step(void)
     static unsigned cal_seen;
     if (s_want_n != s_n || s_want_hop != s_hop || cal_version() != cal_seen) {   /* a new size or calibration: the levels and peaks start again */
         cal_seen = cal_version();
+        s_fseq++; __sync_synchronize();
         set_size();
+        __sync_synchronize(); s_fseq++;
         s_clear = true;
+    }
+    if (s_want_fres != s_fres) {                         /* a new resolution: its bands, from nothing */
+        s_fseq++; __sync_synchronize();
+        fine_build();
+        __sync_synchronize(); s_fseq++;
     }
     const int n = s_n, hop = s_hop;
     const unsigned w = s_wr;
@@ -226,6 +291,7 @@ bool rta_step(void)
         last_weight = s_weight; s_clear = true;
         for (int b = 0; b < RTA_BANDS; b++) s_smooth[b] = 0;
         for (int i = 0; i < RTA_LINE_PTS; i++) s_lsm[i] = 0;
+        for (int b = 0; b < s_fnb; b++) s_fsm[b] = 0;
     }
     if (s_resp != last_resp) { last_resp = s_resp; s_navg = 0; }   /* (a new response: the average starts again) */
     if (s_clear) {
@@ -233,6 +299,7 @@ bool rta_step(void)
         s_navg = 0;
         for (int b = 0; b < RTA_BANDS; b++) { s_pk[b] = RTA_FLOOR; s_pk_age[b] = 0; }
         for (int i = 0; i < RTA_LINE_PTS; i++) { s_lpk[i] = RTA_FLOOR; s_lpk_age[i] = 0; }
+        for (int b = 0; b < s_fnb; b++) { s_fpk[b] = RTA_FLOOR; s_fpk_age[b] = 0; }
     }
     float a;                                             /* this set's share of the smoothed levels */
     if (s_resp == RTA_AVG) a = 1.0f / (float)(++s_navg);   /* (the first set: all of it) */
@@ -288,6 +355,29 @@ bool rta_step(void)
     }
     __sync_synchronize();
     s_lseq++;
+    if (s_fnb) {                                         /* the fine bands (as the 31) */
+        s_fseq++;
+        __sync_synchronize();
+        for (int b = 0; b < s_fnb; b++) {
+            float p = 0;
+            if (s_flo[b] >= 0) {
+                if (s_flo[b] == s_fhi[b]) p = s_pow[s_flo[b]] * s_fwlo[b];
+                else {
+                    p = s_pow[s_flo[b]] * s_fwlo[b] + s_pow[s_fhi[b]] * s_fwhi[b];
+                    for (int k = s_flo[b] + 1; k < s_fhi[b]; k++) p += s_pow[k];
+                }
+            }
+            p *= s_norm * s_fwt[s_weight][b];
+            s_fsm[b] += a * (p - s_fsm[b]);
+            const float l = db(s_fsm[b]);
+            s_fdb[b] = l;
+            if (l >= s_fpk[b]) { s_fpk[b] = l; s_fpk_age[b] = 0; }
+            else if ((s_fpk_age[b] += dt) > 2.0f) s_fpk[b] = fmaxf(l, s_fpk[b] - 20 * dt);
+            s_fpk_db[b] = s_fpk[b];
+        }
+        __sync_synchronize();
+        s_fseq++;
+    }
     s_vseq++;                                            /* (odd: being written) */
     __sync_synchronize();
     v.seq = s_view.seq + 1;
