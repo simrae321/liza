@@ -14,8 +14,10 @@
  *   Woofer polarity [On] from [-]80 Hz[+] to [-]400 Hz[+]
  *
  * Test: the graph (the reference's band; the unit, moved by its sensitivity difference, green or red),
- * a big PASS or FAIL with the reason, the unit's number, how many passed and failed, and TEST. Each unit
- * goes into the log on the card (liza/tests/PRODUCT_log.csv).
+ * a big PASS or FAIL with the reason, the unit's serial number (it must be typed for each unit: the
+ * keyboard's tick starts the test), how many passed and failed, and TEST. Each unit goes into the log
+ * on the card (liza/tests/PRODUCT_log.csv), and its measurement into liza/tests/PRODUCT/SERIAL.lzm and
+ * .txt. A serial number already in the log is tested again, and marked a retest.
  *
  * The standards' measurements are kept (PSRAM) while Liza is on, so a new window or smoothing makes the
  * reference again from them; a test loaded from the card has only its reference, so those two can't
@@ -61,14 +63,16 @@ static int s_nraw;                      /* standards with a measurement kept */
 static float *s_unit;                   /* the last unit's curve */
 static ptest_result_t s_res;
 static bool s_have_res;
-static int s_serial = 1, s_npass, s_nfail;
+static int s_npass, s_nfail;
+static char s_cur_sn[MFILE_TEXT];       /* the serial number being tested */
+static bool s_cur_retest;
 static int s_busy;                      /* 0, 1 measuring a standard, 2 measuring a unit */
 
 static lv_obj_t *s_scr, *s_title, *s_tabs[2], *s_page[2];
 static lv_obj_t *s_cv[2];               /* the two graphs */
 static lv_obj_t *s_ylab[2][9];          /* their dB, every 5 */
 static uint16_t *s_px[2];
-static lv_obj_t *s_res_box, *s_res_txt, *s_why, *s_count, *s_testb, *s_tinfo;
+static lv_obj_t *s_res_box, *s_res_txt, *s_why, *s_count, *s_testb, *s_tinfo, *s_sn;
 static lv_obj_t *s_name, *s_kb, *s_nstd, *s_mstd, *s_sstat, *s_lvl, *s_out[3], *s_win, *s_sm, *s_val[8], *s_pol;
 static lv_obj_t *s_ldlg, *s_llist, *s_lstat;
 static char (*s_lnames)[MFILE_TEXT];
@@ -253,9 +257,9 @@ static void show_test(void)
     } else {
         lv_label_set_text(s_res_txt, "READY");
         lv_obj_set_style_bg_color(s_res_box, lv_color_hex(C_KEY), 0);
-        lv_label_set_text(s_why, "Put the unit in place and tap TEST.");
+        lv_label_set_text(s_why, "Put the unit in place, type its serial number, then TEST.");
     }
-    snprintf(b, sizeof(b), "Next: unit %d\nPassed %d   Failed %d", s_serial, s_npass, s_nfail);
+    snprintf(b, sizeof(b), "Tested %d:   passed %d, failed %d", s_npass + s_nfail, s_npass, s_nfail);
     lv_label_set_text(s_count, b);
     lit(s_testb, s_busy == 2);
     char a[24], c[24], d[24], e[24];
@@ -380,17 +384,31 @@ static void pol_cb(lv_event_t *e) { (void)e; s_t.pol_on = !s_t.pol_on; if (s_t.p
 static void name_cb(lv_event_t *e)
 {
     const lv_event_code_t c = lv_event_get_code(e);
-    if (c == LV_EVENT_FOCUSED) { lv_keyboard_set_textarea(s_kb, s_name); lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN); }
+    if (c == LV_EVENT_FOCUSED) { lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_LOWER); lv_keyboard_set_textarea(s_kb, s_name); lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN); }
 }
+static void test_cb(lv_event_t *e);
 static void kb_cb(lv_event_t *e)
 {
     const lv_event_code_t c = lv_event_get_code(e);
     if (c != LV_EVENT_READY && c != LV_EVENT_CANCEL) return;
+    lv_obj_t *ta = lv_keyboard_get_textarea(s_kb);
+    lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    if (ta) lv_obj_remove_state(ta, LV_STATE_FOCUSED);
+    if (ta == s_sn) {                           /* the serial number: the tick starts the test */
+        if (c == LV_EVENT_READY && lv_textarea_get_text(s_sn)[0]) test_cb(NULL);
+        return;
+    }
     const char *t = lv_textarea_get_text(s_name);
     if (t[0]) snprintf(s_t.product, sizeof(s_t.product), "%s", t);
-    lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_clear_state(s_name, LV_STATE_FOCUSED);
     show_setup();
+}
+static void sn_cb(lv_event_t *e)
+{
+    if (lv_event_get_code(e) == LV_EVENT_FOCUSED) {
+        lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER);   /* (serial numbers: capitals, mostly) */
+        lv_keyboard_set_textarea(s_kb, s_sn);
+        lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    }
 }
 static void paths(char *lzt, char *log, size_t n)
 {
@@ -400,6 +418,13 @@ static void paths(char *lzt, char *log, size_t n)
     snprintf(lzt, n, "%s/%s.lzt", TDIR, fn);
     snprintf(log, n, "%s/%s_log.csv", TDIR, fn);
 }
+static void unit_dir(char *d, size_t n)         /* liza/tests/PRODUCT: each unit's measurement */
+{
+    char fn[MFILE_TEXT];
+    mfile_safe_name(s_t.product, fn, sizeof(fn));
+    if (!fn[0]) snprintf(fn, sizeof(fn), "Test");
+    snprintf(d, n, "%s/%s", TDIR, fn);
+}
 static void save_cb(lv_event_t *e)
 {
     (void)e;
@@ -408,7 +433,6 @@ static void save_cb(lv_event_t *e)
     mkdir(TDIR, 0777);
     paths(lzt, log, sizeof(lzt));
     const bool ok = ptest_save(lzt, &s_t);
-    s_serial = ptest_log_count(log) + 1;
     sd_unmount();
     snprintf(msg, sizeof(msg), ok ? "Saved: liza/tests on the card. Units will be logged there too." : "Couldn't save it: is the card full, or locked?");
     lv_label_set_text(s_sstat, msg);
@@ -454,9 +478,6 @@ static void load_cb(lv_event_t *e)
         s_t = *t;
         s_nraw = 0;                             /* (its reference only: no standards' measurements) */
         s_have_res = false;
-        char lzt[300], log[300];
-        paths(lzt, log, sizeof(lzt));
-        s_serial = ptest_log_count(log) + 1;
         s_npass = s_nfail = 0;
         lv_textarea_set_text(s_name, s_t.product);
     }
@@ -472,6 +493,24 @@ static void test_cb(lv_event_t *e)
 {
     (void)e;
     if (s_busy || !complete()) { show_test(); return; }
+    mfile_safe_name(lv_textarea_get_text(s_sn), s_cur_sn, sizeof(s_cur_sn));   /* (letters, digits, - _ . ( ) and spaces) */
+    if (!s_cur_sn[0]) {                         /* a serial number first */
+        lv_label_set_text(s_res_txt, "SERIAL?");
+        lv_obj_set_style_bg_color(s_res_box, lv_color_hex(C_KEY), 0);
+        lv_label_set_text(s_why, "Type the unit's serial number first (the keyboard's tick then starts the test).");
+        lv_obj_add_state(s_sn, LV_STATE_FOCUSED);
+        lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER);
+        lv_keyboard_set_textarea(s_kb, s_sn);
+        lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+    lv_obj_add_flag(s_kb, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_remove_state(s_sn, LV_STATE_FOCUSED);
+    lv_textarea_set_text(s_sn, s_cur_sn);
+    char lzt[300], log[300], m[96];             /* tested before? (then a retest) */
+    paths(lzt, log, sizeof(lzt));
+    s_cur_retest = false;
+    if (sd_mount(m, sizeof(m))) { s_cur_retest = ptest_log_has(log, s_cur_sn); sd_unmount(); }
     gen_cfg_t g;
     gen_get(&g);
     if (g.on) { g.on = false; gen_set(&g); }
@@ -523,17 +562,36 @@ void prod_tick(void)
     ptest_check(&s_t, s_unit, s_t.pol_on ? s_useg : NULL, &s_res);
     s_have_res = true;
     if (s_res.pass) s_npass++; else s_nfail++;
-    char lzt[300], log[300], m2[96];
+    static char lzt[300], log[300], dir[200], p[300], b[300];   /* (static: the screen task's stack is small) */
+    char m2[96];
     paths(lzt, log, sizeof(lzt));
-    bool logged = false;
-    if (sd_mount(m2, sizeof(m2))) { mkdir(TDIR, 0777); logged = ptest_log(log, s_serial, &s_res); sd_unmount(); }
-    s_serial++;
-    show_test();
-    if (!logged) {
-        char b[200];
-        snprintf(b, sizeof(b), "%s\n(Not logged: no card.)", s_res.why);
-        lv_label_set_text(s_why, b);
+    unit_dir(dir, sizeof(dir));
+    bool logged = false, saved = false;
+    if (sd_mount(m2, sizeof(m2))) {             /* the log, and the unit's measurement (the last test of it) */
+        mkdir(TDIR, 0777);
+        mkdir(dir, 0777);
+        logged = ptest_log(log, s_cur_sn, s_cur_retest, &s_res);
+        meas_meta_t mm;
+        memset(&mm, 0, sizeof(mm));
+        snprintf(mm.name, sizeof(mm.name), "%s", s_cur_sn);
+        snprintf(mm.speaker, sizeof(mm.speaker), "%s", s_t.product);
+        mic_info_t mi;
+        mic_info(&mi);
+        snprintf(mm.mic, sizeof(mm.mic), "%s", mi.name);
+        snprintf(mm.notes, sizeof(mm.notes), "%s%s: %.80s", s_res.pass ? "PASS" : "FAIL", s_cur_retest ? " (retest)" : "", s_res.why);
+        mm.level_db = s_t.level_db;
+        mm.out = s_t.out;
+        snprintf(p, sizeof(p), "%s/%s.lzm", dir, s_cur_sn);
+        saved = mfile_save(p, &mm, r);
+        snprintf(p, sizeof(p), "%s/%s.txt", dir, s_cur_sn);
+        saved = saved && mfile_export_txt(p, &mm, r);
+        sd_unmount();
     }
+    lv_textarea_set_text(s_sn, "");             /* (the next unit's to be typed) */
+    show_test();
+    snprintf(b, sizeof(b), "%s: %s%s%s", s_cur_sn, s_res.why, s_cur_retest ? " (retest)" : "",
+             !logged ? "\n(Not logged: no card.)" : !saved ? "\n(Logged, but its measurement couldn't be saved.)" : "");
+    lv_label_set_text(s_why, b);
     if (msg[0]) lv_label_set_text(s_why, msg);  /* (the microphone clipped) */
 }
 
@@ -579,15 +637,27 @@ void prod_build(void)
     /* the test page */
     lv_obj_t *t = s_page[0];
     s_cv[0] = graph(t, 0, PH_TEST);
-    s_res_box = kit_box(t, 680, 80, 328, 150, C_KEY);
+    s_res_box = kit_box(t, 680, 80, 328, 110, C_KEY);
     lv_obj_set_style_radius(s_res_box, 12, 0);
     s_res_txt = kit_text(s_res_box, 0, 0, &lv_font_montserrat_28, C_BG, "READY");
     lv_obj_set_style_text_letter_space(s_res_txt, 6, 0);
     lv_obj_center(s_res_txt);
-    s_why = kit_text(t, 680, 240, &lv_font_montserrat_16, C_TEXT, "");
+    s_why = kit_text(t, 680, 196, &lv_font_montserrat_16, C_TEXT, "");
     lv_obj_set_width(s_why, 328);
-    s_count = kit_text(t, 680, 330, &lv_font_montserrat_16, C_DIM, "");
-    s_testb = kit_button(t, 680, 404, 328, 112, "TEST", test_cb, NULL);
+    kit_text(t, 680, 262, &lv_font_montserrat_12, C_DIM, "Serial number");   /* (above where the keyboard comes) */
+    s_sn = lv_textarea_create(t);
+    lv_obj_set_pos(s_sn, 680, 280);
+    lv_obj_set_size(s_sn, 328, 44);
+    lv_textarea_set_one_line(s_sn, true);
+    lv_textarea_set_max_length(s_sn, MFILE_TEXT - 1);
+    lv_textarea_set_placeholder_text(s_sn, "Type it for each unit");
+    lv_obj_set_style_text_font(s_sn, &lv_font_montserrat_22, 0);
+    lv_obj_set_style_bg_color(s_sn, lv_color_hex(C_PANEL), 0);
+    lv_obj_set_style_text_color(s_sn, lv_color_hex(C_TEXT), 0);
+    lv_obj_set_style_border_color(s_sn, lv_color_hex(C_LINE), 0);
+    lv_obj_add_event_cb(s_sn, sn_cb, LV_EVENT_FOCUSED, NULL);
+    s_count = kit_text(t, 680, 332, &lv_font_montserrat_12, C_DIM, "");
+    s_testb = kit_button(t, 680, 356, 328, 160, "TEST", test_cb, NULL);
     lv_obj_set_style_text_font(lv_obj_get_child(s_testb, 0), &lv_font_montserrat_28, 0);
     s_tinfo = kit_text(t, PX, PY + PH_TEST + 26, &lv_font_montserrat_12, C_DIM, "");
     lv_obj_set_width(s_tinfo, PW);

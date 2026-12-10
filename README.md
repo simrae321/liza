@@ -40,14 +40,19 @@ tested against it for **sensitivity** and **response**, with a big **PASS** or *
 - **Save test** keeps it on the card, in `liza/tests`, as `PRODUCT.lzt`; **Load test** brings one back.
 
 **Test:**
+- **Serial number:** typed for each unit (the keyboard comes up in capitals; its tick starts the
+  test). TEST won't start without one, and it's cleared after each unit for the next.
 - **TEST** measures the unit in place (about 6 s), then **PASS** (green) or **FAIL** (red) with the
   reason: "Woofer polarity reversed (match -1.00)", "Sensitivity 4.0 dB low (limit +-2.0)", or "Response 5.3 dB low at 2.5 kHz (out of limits
   2.2 kHz to 2.8 kHz)". The response is the unit's shape: its curve moved by its sensitivity
   difference (so where the microphone happened to be doesn't fail it twice), against the band.
-- The unit's number, and how many passed and failed. Each unit goes into the log on the card,
-  `liza/tests/PRODUCT_log.csv` (a spreadsheet opens it): its number, PASS or FAIL, its sensitivity,
-  its largest difference in shape and where, the range outside the limits, the reason, and the woofer
-  polarity's match.
+- How many were tested, passed and failed. Each unit goes into the log on the card,
+  `liza/tests/PRODUCT_log.csv` (a spreadsheet opens it): its serial number, PASS or FAIL, its
+  sensitivity, its largest difference in shape and where, the range outside the limits, the reason,
+  the woofer polarity's match, and "yes" if it's a retest (a serial number already in the log).
+- Each unit's measurement is saved too, in `liza/tests/PRODUCT/SERIAL.lzm` (everything measured, with
+  the product, microphone and result in its details) and `SERIAL.txt` (its frequency response as text,
+  for REW or a spreadsheet). A retest replaces the files with the latest; the log keeps every test.
 - The microphone's own colouring is in the standards and the units alike, so it cancels: an
   uncalibrated microphone is fine here. What matters is putting each unit in exactly the same place
   (a jig), and a quiet room, or the Auto window to leave the room out.

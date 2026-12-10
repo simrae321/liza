@@ -104,9 +104,11 @@ int main(void)
     remove("/tmp/liza_pt/LS50 woofer_log.csv");
     CHECK(ptest_log_count("/tmp/liza_pt/LS50 woofer_log.csv") == 0);
     make(u, -10.0f, 0, 2500, -6); ptest_check(&t, u, NULL, &r);
-    CHECK(ptest_log("/tmp/liza_pt/LS50 woofer_log.csv", 1, &r));
+    CHECK(!ptest_log_has("/tmp/liza_pt/LS50 woofer_log.csv", "A1001"));
+    CHECK(ptest_log("/tmp/liza_pt/LS50 woofer_log.csv", "A1001", false, &r));
     make(u, -10.2f, 0, 0, 0); ptest_check(&t, u, NULL, &r);
-    CHECK(ptest_log("/tmp/liza_pt/LS50 woofer_log.csv", 2, &r));
+    CHECK(ptest_log_has("/tmp/liza_pt/LS50 woofer_log.csv", "A1001") && !ptest_log_has("/tmp/liza_pt/LS50 woofer_log.csv", "A100"));
+    CHECK(ptest_log("/tmp/liza_pt/LS50 woofer_log.csv", "A1001", true, &r));
     printf("log: %d units\n", ptest_log_count("/tmp/liza_pt/LS50 woofer_log.csv"));
     CHECK(ptest_log_count("/tmp/liza_pt/LS50 woofer_log.csv") == 2);
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
