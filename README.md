@@ -57,9 +57,15 @@ tested against it for **sensitivity** and **response**, with a big **PASS** or *
 - **Serial number:** typed for each unit (the keyboard comes up in capitals; its tick starts the
   test). TEST won't start without one, and it's cleared after each unit for the next.
 - **TEST** measures the unit in place (about 6 s), then **PASS** (green) or **FAIL** (red) with the
-  reason: "Woofer polarity reversed (match -1.00)", "Sensitivity 4.0 dB low (limit +-2.0)", or "Response 5.3 dB low at 2.5 kHz (out of limits
-  2.2 kHz to 2.8 kHz)". The response is the unit's shape: its curve moved by its sensitivity
-  difference (so where the microphone happened to be doesn't fail it twice), against the band.
+  reason: "Woofer polarity reversed (match -1.00)", "Sensitivity 4.0 dB low (limit +-2.0)", or
+  "Response 5.3 dB low at 2.5 kHz (out of limits 2.2 kHz to 2.8 kHz); sensitivity -0.8 dB". A pass
+  gives both: "Sensitivity -1.0 dB (limit +-2.0), response within 1.2 dB (limit +-3.0)".
+- The graph shows the unit **as measured** (green or red) over the reference (white) and its band, so a
+  difference in level shows at a glance. Over the unit, **dashed**, is the reference moved to the unit's
+  level: the response check is the unit's shape against that, within the tolerance. So a narrow
+  deviation (say round the crossover) can be allowed by the response tolerance, while the sensitivity
+  check (the average over its band) catches a broad one, such as a driver of the wrong impedance; a
+  unit that's simply quieter fails on sensitivity, not twice.
 - How many were tested, passed and failed. Each unit goes into the log on the card,
   `liza/tests/PRODUCT_log.csv` (a spreadsheet opens it): its serial number, PASS or FAIL, its
   sensitivity, its largest difference in shape and where, the range outside the limits, the reason,

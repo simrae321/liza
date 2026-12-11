@@ -176,12 +176,13 @@ void ptest_check(const ptest_t *t, const float *curve, const float *polseg, ptes
                  res->sens_dev < 0 ? "low" : "high", (double)t->s_tol_db);
     else if (!res->resp_ok) {
         fmt_hz(res->worst_hz, a, sizeof(a)); fmt_hz(res->bad_lo, b, sizeof(b)); fmt_hz(res->bad_hi, c, sizeof(c));
-        snprintf(res->why, sizeof(res->why), "Response %.1f dB %s at %s (out of limits %s to %s)", (double)fabsf(worst),
-                 worst < 0 ? "low" : "high", a, b, c);
+        snprintf(res->why, sizeof(res->why), "Response %.1f dB %s at %s (out of limits %s to %s); sensitivity %+.1f dB",
+                 (double)fabsf(worst), worst < 0 ? "low" : "high", a, b, c, (double)res->sens_dev);
     } else if (res->pol_checked)
-        snprintf(res->why, sizeof(res->why), "Sensitivity %+.1f dB, response within %.1f dB, woofer polarity %+.2f",
-                 (double)res->sens_dev, (double)fabsf(worst), (double)res->pol_r);
-    else snprintf(res->why, sizeof(res->why), "Sensitivity %+.1f dB, response within %.1f dB", (double)res->sens_dev, (double)fabsf(worst));
+        snprintf(res->why, sizeof(res->why), "Sensitivity %+.1f dB (limit +-%.1f), response within %.1f dB (limit +-%.1f), woofer polarity %+.2f",
+                 (double)res->sens_dev, (double)t->s_tol_db, (double)fabsf(worst), (double)t->tol_db, (double)res->pol_r);
+    else snprintf(res->why, sizeof(res->why), "Sensitivity %+.1f dB (limit +-%.1f), response within %.1f dB (limit +-%.1f)",
+                  (double)res->sens_dev, (double)t->s_tol_db, (double)fabsf(worst), (double)t->tol_db);
 }
 
 /* the test file: "LIZT", a version, then the structure's fields with their sizes (as the .lzm) */

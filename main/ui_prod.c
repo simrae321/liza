@@ -13,7 +13,8 @@
  *   Sensitivity: from [-]315 Hz[+] to [-]3.2 kHz[+] within +- [-]2.0 dB[+]
  *   Woofer polarity [On] from [-]80 Hz[+] to [-]400 Hz[+]
  *
- * Test: the graph (the reference's band; the unit, moved by its sensitivity difference, green or red),
+ * Test: the graph (the reference's band; the unit as measured, green or red, with the reference moved to
+ * its level dashed: the shape the response is checked against),
  * a big PASS or FAIL with the reason, the unit's serial number (it must be typed for each unit: the
  * keyboard's tick starts the test), how many passed and failed, and TEST. Each unit goes into the log
  * on the card (liza/tests/PRODUCT_log.csv), and its measurement into liza/tests/PRODUCT/SERIAL.lzm and
@@ -115,17 +116,18 @@ static void rect(uint16_t *p, int h, int x0, int y0, int x1, int y1, uint16_t c)
     if (y1 > h) y1 = h;
     for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) p[y * PW + x] = c;
 }
-static void curve(int g, const float *c, float shift, uint16_t col, int thick, int h)
+static void curve_d(int g, const float *c, float shift, uint16_t col, int thick, int h, bool dashed)
 {
     int prev = -1;
     for (int x = 0; x < PW; x++) {
         const int i = (int)lroundf((float)x * (MEAS_PTS - 1) / (PW - 1));
-        if (c[i] <= MEAS_NONE) { prev = -1; continue; }
+        if (c[i] <= MEAS_NONE || (dashed && (x / 6) % 2)) { prev = -1; continue; }
         const int y = gy(g, c[i] - shift, h), q = prev < 0 ? y : prev;
         rect(s_px[g], h, x, y < q ? y : q, x + 1, (y < q ? q : y) + thick, col);
         prev = y;
     }
 }
+static void curve(int g, const float *c, float shift, uint16_t col, int thick, int h) { curve_d(g, c, shift, col, thick, h, false); }
 /* g 0: the test's graph, 1: the setup's. The band (reference +- tolerance, over the check's range),
  * the reference, then the standards (setup) or the unit (test). */
 static void draw(int g)
@@ -136,6 +138,7 @@ static void draw(int g)
     float mx = -1000;
     for (int i = 0; i < MEAS_PTS; i++) if (s_t.ref[i] > mx) mx = s_t.ref[i];
     if (g == 1) for (int k = 0; k < s_nraw && k < s_t.nstd; k++) for (int i = 0; i < MEAS_PTS; i++) if (s_stdc[k][i] > mx) mx = s_stdc[k][i];
+    if (g == 0 && s_have_res) for (int i = 0; i < MEAS_PTS; i++) if (s_unit[i] > mx) mx = s_unit[i];
     s_top[g] = mx > -1000 ? 5 * ceilf((mx + s_t.tol_db + 4) / 5) : 0;
     const uint16_t bg = px(C_PANEL), ln = px(C_LINE), band = lv_color_to_u16(lv_color_mix(lv_color_hex(C_ACCENT), lv_color_hex(C_PANEL), 50));
     static uint8_t hl[PH_TEST], vl[PW];
@@ -160,8 +163,13 @@ static void draw(int g)
     }
     if (g == 1) for (int k = 0; k < s_nraw && k < s_t.nstd; k++) curve(g, s_stdc[k], 0, px(SCOL[k]), 1, h);
     curve(g, s_t.ref, 0, px(C_TEXT), g ? 2 : 1, h);
-    /* the unit: moved by its sensitivity difference (its shape is what's checked), unless that's what failed */
-    if (g == 0 && s_have_res) curve(g, s_unit, s_res.sens_ok ? s_res.sens_dev : 0, px(s_res.pass ? C_PASS : C_FAIL), 2, h);
+    /* the unit as measured; over it, dashed, the reference moved to the unit's level (by its sensitivity
+     * difference): the shape the response is checked against, within +- the tolerance */
+    if (g == 0 && s_have_res) {
+        const uint32_t uc = s_res.pass ? C_PASS : C_FAIL;
+        curve(g, s_unit, 0, px(uc), 2, h);
+        curve_d(g, s_t.ref, -s_res.sens_dev, px(C_TEXT), 1, h, true);    /* (on top: where the unit follows it, both show) */
+    }
     lv_obj_invalidate(s_cv[g]);
 }
 static lv_obj_t *graph(lv_obj_t *page, int g, int h)
@@ -262,7 +270,7 @@ static void show_test(void)
     char a[24], c[24], d[24], e[24];
     fmt_hz(s_t.f_lo, a, sizeof(a)); fmt_hz(s_t.f_hi, c, sizeof(c)); fmt_hz(s_t.s_lo, d, sizeof(d)); fmt_hz(s_t.s_hi, e, sizeof(e));
     snprintf(b, sizeof(b), "Response %s to %s within +-%.1f dB (shaded); sensitivity %s to %s within +-%.1f dB; woofer polarity %s. "
-             "%d standards. The unit's curve is moved to the reference's level, unless its sensitivity failed.",
+             "%d standards. The unit as measured; dashed, the reference at the unit's level (its shape is checked against that).",
              a, c, (double)s_t.tol_db, d, e, (double)s_t.s_tol_db,
              !s_t.pol_on ? "off" : s_t.pol_have ? "on" : "not checked (measure the standards again)", s_t.nstd);
     lv_label_set_text(s_tinfo, b);
