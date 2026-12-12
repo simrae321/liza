@@ -1542,19 +1542,20 @@ static void go_prod_cb(lv_event_t *e) { (void)e; keep("mode", 1); prod_show(); }
 static void go_settings_cb(lv_event_t *e) { (void)e; settings_show(); }
 static void home_cb(lv_event_t *e) { (void)e; ui_home(); }
 void ui_home(void) { lv_screen_load(s_home); }
+static void go_vis_cb(lv_event_t *e) { (void)e; vis_show(); }
 static lv_obj_t *big_choice(lv_obj_t *scr, int y, const char *title, const char *what, lv_event_cb_t cb)
 {
-    lv_obj_t *b = kit_button(scr, 162, y, 700, 150, "", cb, NULL);
+    lv_obj_t *b = kit_button(scr, 162, y, 700, 116, "", cb, NULL);
     lv_obj_t *l = lv_obj_get_child(b, 0);
     lv_label_set_text(l, title);
     lv_obj_set_style_text_font(l, &lv_font_montserrat_28, 0);
-    lv_obj_align(l, LV_ALIGN_TOP_LEFT, 24, 28);
+    lv_obj_align(l, LV_ALIGN_TOP_LEFT, 24, 16);
     lv_obj_t *d = lv_label_create(b);
     lv_label_set_text(d, what);
     lv_obj_set_style_text_font(d, &lv_font_montserrat_16, 0);
     lv_obj_set_style_text_color(d, lv_color_hex(C_DIM), 0);
     lv_obj_set_width(d, 640);
-    lv_obj_align(d, LV_ALIGN_TOP_LEFT, 24, 80);
+    lv_obj_align(d, LV_ALIGN_TOP_LEFT, 24, 56);
     return b;
 }
 static void make_home(void)
@@ -1564,14 +1565,17 @@ static void make_home(void)
     lv_obj_remove_flag(s_home, LV_OBJ_FLAG_SCROLLABLE);
     kit_text(s_home, 162, 40, &lv_font_montserrat_28, C_ACCENT, "LIZA");
     kit_text(s_home, 162, 80, &lv_font_montserrat_16, C_DIM, "Audio analyser and speaker test");
-    big_choice(s_home, 140, "Development testing",
+    big_choice(s_home, 124, "Development testing",
                "The analyser, the signal generator, and measurements: response, distortion, impulse response "
                "and reverberation, saved to the card.", go_dev_cb);
-    big_choice(s_home, 320, "Production testing",
+    big_choice(s_home, 252, "Production testing",
                "Make a reference from your standards (known-good units), then test units against it: "
                "sensitivity and response, PASS or FAIL, logged to the card.", go_prod_cb);
+    big_choice(s_home, 380, "Visualiser",
+               "The sound as bars across the whole screen, quick to follow the music. No figures: "
+               "tap LIZA to come back.", go_vis_cb);
     kit_button(s_home, 702, 40, 160, 56, "Settings", go_settings_cb, NULL);
-    kit_text(s_home, 162, 500, &lv_font_montserrat_12, C_DIM, "Tap LIZA at the top left of any page to come back here.");
+    kit_text(s_home, 162, 520, &lv_font_montserrat_12, C_DIM, "Tap LIZA at the top left of any page to come back here.");
 }
 
 /* the splash: LIZA, the strapline and a spectrum's bars, faded in; then the start page (or at a tap) */

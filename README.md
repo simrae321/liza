@@ -8,8 +8,22 @@ At power-on a splash screen shows LIZA and "Audio analysis at your fingertips" o
 spectrum bars for 3 seconds, then fades to the start page (tap it to go straight there).
 
 Liza starts with a choice: **Development testing** (everything below: the analyser, the generator and
-the measurements) or **Production testing** (pass or fail against your standards), and **Settings**.
+the measurements), **Production testing** (pass or fail against your standards) or the **Visualiser**,
+and **Settings**.
 Tap **LIZA** at the top left of any page to come back.
+
+## Visualiser
+The microphone's sound as 128 bars across the whole screen, with no figures; only **LIZA** at the top
+left, to come back. It's built to keep up with the music:
+- The analyser runs a 4096-point FFT every 512 samples while it's showing (an 85 ms window, a new set
+  every 10.7 ms, about a quarter of a core) instead of the development screen's 16384 points (341 ms),
+  and works out only these bars. The development screen's size comes back on leaving.
+- The bars run from 30 Hz to 16 kHz: a bin each (11.7 Hz) up to about 310 Hz, then 1/18 octave each.
+  Each jumps up at once and falls 50 dB a second; the white caps hold 0.4 s, then fall.
+- The scale follows the music: its top sits just above the loudest cap, easing down 4 dB a second, over
+  54 dB.
+- The screen is one canvas; each frame repaints only the parts of the bars that moved. The log says
+  how many frames a second it manages, every 10 s ("vis: ... frames a second drawn").
 
 ## Settings
 - **Microphone calibration:** a measurement microphone's calibration file (UMIK-1 style text: a

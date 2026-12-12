@@ -56,6 +56,16 @@ void rta_hold_clear(void);
  * FFT's detail: with a 16384 FFT a tone reads true from about 100 Hz up at 1/12 octave and 50 Hz at 1/6;
  * below, it reads low and spreads into the next bands (noise still reads right). A smaller FFT: higher. */
 #define RTA_FINE_MAX 128
+
+/* The visualiser: nbars bars from 30 Hz to 16 kHz, the lowest a bin each, then wider by a constant ratio (at
+ * 4096 points and 128 bars: a bin each to about 310 Hz, then 1/18 octave). Each is its bins' power, flat
+ * (no weighting or calibration), up at once and down RTA_VIS_FALL dB a second, with a cap held 0.4 s then
+ * falling 15 dB a second. While it's on (nbars > 0) the spectrogram, line and fine bands aren't worked out.
+ * rta_vis_get: the latest levels and caps (dBFS), how many (0: off, or not yet), and a count of sets. */
+#define RTA_VIS_MAX 128
+#define RTA_VIS_FALL 50.0f
+void rta_vis(int nbars);
+int rta_vis_get(float *level, float *peak, unsigned *count);
 void rta_bars_res(int per_oct);
 int rta_fine(float *fc, float *level, float *peak);
 void rta_view(rta_view_t *out);
