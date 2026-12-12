@@ -1,4 +1,4 @@
-/* Liza's screens: a start page (Development or Production testing), the development screen (the
+/* Liza's screens: a start page (Development or Production testing, or the Visualiser), the development screen (the
  * analyser, the generator and the measurements: ui.c) and production testing (ui_prod.c). */
 #pragma once
 #include "lvgl.h"
@@ -12,6 +12,9 @@ lv_obj_t *settings_screen(void);
 void settings_show(void);
 int settings_plevel(void);              /* dBFS */
 int settings_pchan(void);               /* 1 left, 2 right */
+
+/* the visualiser (ui_vis.c): the sound as bars filling the screen */
+void vis_show(void);
 
 /* production testing (ui_prod.c) */
 void prod_build(void);

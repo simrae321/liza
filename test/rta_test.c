@@ -271,6 +271,35 @@ int main(void)
     }
     rta_bars_res(3);
     rta_settings(RTA_FAST, RTA_FLAT);
+    /* the visualiser: 128 bars at 4096 points; a full-scale tone at its bar's level (1 kHz, bars about 3 bins: within 3 dB;
+     * 50 Hz, where a bar is one bin: within 4 dB, the window spreading it), then falling 50 dB/s; off again */
+    {
+        static float lv[RTA_VIS_MAX], pk[RTA_VIS_MAX];
+        rta_init(48000);
+        rta_size(4096, 512);
+        rta_vis(128);
+        static const double hz[2] = { 1000, 50 };
+        for (int t = 0; t < 2; t++) {
+            feed(0, hz[t], 1.0, 0.5);
+            unsigned c0 = 0;
+            int nb = rta_vis_get(lv, pk, &c0);
+            int b = 0;
+            for (int j = 0; j < nb; j++) if (lv[j] > lv[b]) b = j;
+            const float top = lv[b];
+            feed(0, hz[t], 0.0, 0.2);
+            unsigned c1 = 0;
+            rta_vis_get(lv, pk, &c1);
+            printf("visualiser: %d bars, %u sets in 0.2 s; %.0f Hz in bar %d at %+.2f dB, 0.2 s after %+.1f dB (cap %+.1f)\n",
+                   nb, c1 - c0, hz[t], b, (double)top, (double)lv[b], (double)pk[b]);
+            CHECK(nb == 128 && c1 - c0 >= 18 && c1 - c0 <= 19);
+            CHECK(top < 0.3f && top > (t ? -4.0f : -3.0f));
+            CHECK(fabsf((top - lv[b]) - 50 * 0.2f) < 1.5f && pk[b] > lv[b]);
+        }
+        rta_vis(0);
+        feed(0, 1000, 1.0, 0.05);
+        CHECK(rta_vis_get(lv, pk, NULL) == 0);
+        rta_size(RTA_N_DEF, RTA_HOP_DEF);
+    }
     printf(fails ? "%d FAILED\n" : "all passed\n", fails);
     return fails != 0;
 }

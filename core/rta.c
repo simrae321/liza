@@ -54,6 +54,12 @@ static int s_fres = 3, s_fnb;            /* in use; how many */
 static int *s_flo, *s_fhi;
 static float *s_ffc, *s_fwlo, *s_fwhi, *s_fwt[3], *s_fsm, *s_fpk, *s_fpk_age, *s_fdb, *s_fpk_db;
 static volatile unsigned s_fseq;
+/* the visualiser's bars (rta_vis): bins k0..k1 each, levels with a quick fall, peak caps (PSRAM, 3 KB) */
+static volatile int s_want_vnb;
+static int s_vnb;
+static int *s_vk0, *s_vk1;
+static float *s_vlv, *s_vpk, *s_vpk_age, *s_vout, *s_vpout;
+static volatile unsigned s_vseq2, s_vcount;
 
 float rta_weight_db(float f, int w)
 {
@@ -111,6 +117,36 @@ static void fine_build(void)            /* the fine bands' centres, bins and wei
         if (fc * half > s_rate / 2.0) s_flo[b] = -1;     /* (above the microphone's range) */
         for (int w = 0; w < 3; w++) s_fwt[w][b] = powf(10, (rta_weight_db((float)fc, w) - cal_db((float)fc)) / 10);
         s_fsm[b] = 0; s_fpk[b] = RTA_FLOOR; s_fpk_age[b] = 0; s_fdb[b] = RTA_FLOOR; s_fpk_db[b] = RTA_FLOOR;
+    }
+}
+
+/* the visualiser's bars for the size in use: from 30 Hz to 16 kHz, each wider than the last by a ratio r
+ * but at least a bin wider (so the lowest are a bin each), r found so the last ends at 16 kHz */
+static void vis_build(void)
+{
+    s_vnb = s_want_vnb;
+    if (s_vnb > RTA_VIS_MAX) s_vnb = RTA_VIS_MAX;
+    if (s_vnb <= 0 || !s_vk0 || !s_n) { s_vnb = 0; return; }
+    const double bin = (double)s_rate / s_n;
+    double f1 = 16000 / bin, lo = 1.0001, hi = 2.0;
+    const double f0 = 30 / bin;
+    if (f1 > s_n / 2 - 1) f1 = s_n / 2 - 1;
+    for (int it = 0; it < 60; it++) {
+        const double r = (lo + hi) / 2;
+        double e = f0;
+        for (int k = 0; k < s_vnb; k++) e = fmax(e + 1, e * r);
+        if (e > f1) hi = r; else lo = r;
+    }
+    double e = f0;
+    for (int k = 0; k < s_vnb; k++) {
+        const double e1 = fmax(e + 1, e * lo);
+        s_vk0[k] = (int)ceil(e);
+        s_vk1[k] = (int)ceil(e1) - 1;
+        if (s_vk1[k] < s_vk0[k]) s_vk1[k] = s_vk0[k];
+        if (s_vk1[k] > s_n / 2) s_vk1[k] = s_n / 2;
+        if (s_vk0[k] > s_vk1[k]) s_vk0[k] = s_vk1[k];
+        s_vlv[k] = s_vpk[k] = RTA_FLOOR; s_vpk_age[k] = 0;
+        e = e1;
     }
 }
 
@@ -184,6 +220,7 @@ static bool set_size(void)
         s_pk[b] = RTA_FLOOR; s_pk_age[b] = 0;
     }
     fine_build();
+    vis_build();
     return true;
 }
 
@@ -214,6 +251,11 @@ bool rta_init(int rate)
         for (int w = 0; w < 3; w++) { s_fwt[w] = f; f += RTA_FINE_MAX; }
         s_fsm = f; f += RTA_FINE_MAX; s_fpk = f; f += RTA_FINE_MAX; s_fpk_age = f; f += RTA_FINE_MAX;
         s_fdb = f; f += RTA_FINE_MAX; s_fpk_db = f;
+        s_vk0 = RTA_ALLOC(sizeof(int) * RTA_VIS_MAX * 2);
+        s_vlv = RTA_ALLOC(sizeof(float) * RTA_VIS_MAX * 5);
+        if (!s_vk0 || !s_vlv) return false;
+        s_vk1 = s_vk0 + RTA_VIS_MAX;
+        s_vpk = s_vlv + RTA_VIS_MAX; s_vpk_age = s_vpk + RTA_VIS_MAX; s_vout = s_vpk_age + RTA_VIS_MAX; s_vpout = s_vout + RTA_VIS_MAX;
     }
     memset(s_ring, 0, sizeof(float) * RING);
     s_wr = 0;
@@ -239,6 +281,25 @@ void rta_settings(int response, int weighting)
     s_weight = weighting;
 }
 void rta_hold_clear(void) { s_clear = true; }
+void rta_vis(int nbars) { s_want_vnb = nbars < 0 ? 0 : nbars > RTA_VIS_MAX ? RTA_VIS_MAX : nbars; }
+
+int rta_vis_get(float *level, float *peak, unsigned *count)
+{
+    for (int tries = 0; tries < 100; tries++) {
+        const unsigned a = s_vseq2;
+        __sync_synchronize();
+        const int nb = s_vnb == s_want_vnb ? s_vnb : 0;
+        if (nb) {
+            memcpy(level, s_vout, sizeof(float) * (size_t)nb);
+            memcpy(peak, s_vpout, sizeof(float) * (size_t)nb);
+        }
+        const unsigned c = s_vcount;
+        __sync_synchronize();
+        if (!(a & 1) && a == s_vseq2) { if (count) *count = c; return nb; }
+    }
+    return 0;
+}
+
 void rta_bars_res(int per_oct) { s_want_fres = per_oct == 6 || per_oct == 12 ? per_oct : 3; }
 
 int rta_fine(float *fc, float *level, float *peak)
@@ -267,10 +328,15 @@ bool rta_step(void)
     static unsigned cal_seen;
     if (s_want_n != s_n || s_want_hop != s_hop || cal_version() != cal_seen) {   /* a new size or calibration: the levels and peaks start again */
         cal_seen = cal_version();
-        s_fseq++; __sync_synchronize();
+        s_fseq++; s_vseq2++; __sync_synchronize();
         set_size();
-        __sync_synchronize(); s_fseq++;
+        __sync_synchronize(); s_fseq++; s_vseq2++;
         s_clear = true;
+    }
+    if (s_want_vnb != s_vnb) {                           /* the visualiser on, off or changed */
+        s_vseq2++; __sync_synchronize();
+        vis_build();
+        __sync_synchronize(); s_vseq2++;
     }
     if (s_want_fres != s_fres) {                         /* a new resolution: its bands, from nothing */
         s_fseq++; __sync_synchronize();
@@ -326,6 +392,29 @@ bool rta_step(void)
         v.peak[b] = s_pk[b];
     }
     v.total = db((float)total);
+    if (s_vnb) {                                         /* the visualiser: its bars only (not the spectrogram, line or fine bands) */
+        s_vseq2++;
+        __sync_synchronize();
+        for (int b = 0; b < s_vnb; b++) {
+            float p = 0;
+            for (int k = s_vk0[b]; k <= s_vk1[b]; k++) p += s_pow[k];
+            const float l = db(p * s_norm);
+            s_vlv[b] = fmaxf(l, s_vlv[b] - RTA_VIS_FALL * dt);    /* up at once, down at RTA_VIS_FALL dB a second */
+            if (s_vlv[b] >= s_vpk[b]) { s_vpk[b] = s_vlv[b]; s_vpk_age[b] = 0; }   /* the cap: 0.4 s, then down 15 dB/s */
+            else if ((s_vpk_age[b] += dt) > 0.4f) s_vpk[b] = fmaxf(s_vlv[b], s_vpk[b] - 15 * dt);
+            s_vout[b] = s_vlv[b]; s_vpout[b] = s_vpk[b];
+        }
+        s_vcount++;
+        __sync_synchronize();
+        s_vseq2++;
+        s_vseq++;
+        __sync_synchronize();
+        v.seq = s_view.seq + 1;
+        s_view = v;
+        __sync_synchronize();
+        s_vseq++;
+        return true;
+    }
     unsigned char *col = s_spec[s_spec_wr % RTA_COLS];  /* the spectrogram's column */
     for (int r = 0; r < RTA_ROWS; r++) {
         float p = 0;
