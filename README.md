@@ -18,6 +18,8 @@ left, to come back. It's built to keep up with the music:
 - The analyser runs a 4096-point FFT every 512 samples while it's showing (an 85 ms window, a new set
   every 10.7 ms, about a quarter of a core) instead of the development screen's 16384 points (341 ms),
   and works out only these bars. The development screen's size comes back on leaving.
+- The bars are coloured by height as a rainbow: dark blue at the foot through cyan, green, yellow and
+  orange to bright red at the top, with white caps.
 - The bars run from 30 Hz to 16 kHz: a bin each (11.7 Hz) up to about 310 Hz, then 1/18 octave each.
   Each jumps up at once and falls 50 dB a second; the white caps hold 0.4 s, then fall.
 - The scale follows the music: its top sits just above the loudest cap, easing down 4 dB a second, over

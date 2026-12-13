@@ -38,12 +38,21 @@ static unsigned s_count, s_last_ms, s_new_ms;
 static bool s_empty = true;            /* (nothing drawn: no need to empty it again) */
 
 static inline uint16_t c565(uint32_t c) { return lv_color_to_u16(lv_color_hex(c)); }
-static uint32_t mix(uint32_t a, uint32_t b, float f)   /* a to b */
+static uint32_t rainbow(float f)                       /* 0: dark blue; then blue, cyan, green, yellow, orange; 1: bright red */
 {
-    const int r = (int)((a >> 16 & 255) + f * ((int)(b >> 16 & 255) - (int)(a >> 16 & 255)));
-    const int g = (int)((a >> 8 & 255) + f * ((int)(b >> 8 & 255) - (int)(a >> 8 & 255)));
-    const int l = (int)((a & 255) + f * ((int)(b & 255) - (int)(a & 255)));
-    return (uint32_t)(r << 16 | g << 8 | l);
+    const float h = 240.0f * (1.0f - f) / 60.0f;        /* hue in sixths: 4 blue, 3 cyan, 2 green, 1 yellow, 0 red */
+    const float v = f < 0.15f ? 0.45f + 0.55f * f / 0.15f : 1.0f;   /* (darker at the foot) */
+    const int i = (int)h;
+    const float t = h - (float)i;
+    float r, g, b;
+    switch (i) {
+    case 0:  r = 1;     g = t;     b = 0; break;    /* red to yellow */
+    case 1:  r = 1 - t; g = 1;     b = 0; break;    /* yellow to green */
+    case 2:  r = 0;     g = 1;     b = t; break;    /* green to cyan */
+    case 3:  r = 0;     g = 1 - t; b = 1; break;    /* cyan to blue */
+    default: r = 0;     g = 0;     b = 1; break;
+    }
+    return (uint32_t)((int)(r * v * 255) << 16 | (int)(g * v * 255) << 8 | (int)(b * v * 255));
 }
 
 static void rows(int x, int y0, int y1, bool bar)       /* bar x's rows y0..y1-1: the bar or the background */
@@ -151,9 +160,9 @@ static void build(void)
     s_cap = c565(0xF4ECFF);
     lv_obj_set_style_bg_color(s_scr, lv_color_hex(0x07080C), 0);
     lv_obj_remove_flag(s_scr, LV_OBJ_FLAG_SCROLLABLE);
-    for (int y = 0; y < VH; y++) {                      /* the bars' colours: deep violet at the foot, LIZA's violet, then pink */
+    for (int y = 0; y < VH; y++) {                      /* the bars' colours: a rainbow by height, dark blue at the foot to bright red */
         const float f = 1.0f - (float)y / (VH - 1);
-        s_row[y] = c565(f < 0.55f ? mix(0x3A1C78, C_ACCENT, f / 0.55f) : mix(C_ACCENT, 0xFF8FD0, (f - 0.55f) / 0.45f));
+        s_row[y] = c565(rainbow(f));
     }
     s_px = BIG_ALLOC(sizeof(uint16_t) * VW * VH);
     s_cv = lv_canvas_create(s_scr);
